@@ -195,6 +195,30 @@ export default function RegexTesterTool({
         <button type="button" className="ts-btn sm" onClick={saveToHistory}>
           {tx(locale, "Save History", "存历史")}
         </button>
+        <button
+          type="button"
+          className="ts-btn sm"
+          onClick={() => {
+            bridge
+              .rpc<{ count: number }>("regex.highlightEditor", { pattern: saved.pattern, flags: saved.flags })
+              .then((r) => setStatus(tx(locale, `Highlighted ${r.count} match(es)`, `已在编辑器高亮 ${r.count} 处匹配`)))
+              .catch((e) => setStatus((e as Error).message));
+          }}
+        >
+          {tx(locale, "Highlight Editor", "高亮编辑器")}
+        </button>
+        <button
+          type="button"
+          className="ts-btn sm"
+          onClick={() => {
+            bridge
+              .rpc("regex.highlightEditor", { clear: true })
+              .then(() => setStatus(tx(locale, "Cleared highlights", "已清除编辑器高亮")))
+              .catch(() => {});
+          }}
+        >
+          {tx(locale, "Clear HL", "清除高亮")}
+        </button>
         <button type="button" className={`ts-pill ${showDiagram ? "active" : ""}`} onClick={() => setShowDiagram((v) => !v)}>
           {tx(locale, "Railroad Diagram", "可视化轨道图")}
         </button>

@@ -5,6 +5,12 @@
       "title": "Display language",
       "description": "Toolset UI language. Use auto to follow OpenIDEA's default UI language.",
       "enum": ["auto", "zh-CN", "en"],
+      "presentation": "segmented",
+      "enumOptions": [
+        { "value": "auto", "label": "Auto" },
+        { "value": "zh-CN", "label": "简体中文" },
+        { "value": "en", "label": "English" }
+      ],
       "default": "auto"
     },
     "defaultIndent": {
@@ -12,6 +18,12 @@
       "title": "Default indentation",
       "description": "Indentation used when formatting JSON, XML, SQL, HTML, CSS, and generated code.",
       "enum": ["2", "4", "tab"],
+      "presentation": "segmented",
+      "enumOptions": [
+        { "value": "2", "label": "2 Spaces" },
+        { "value": "4", "label": "4 Spaces" },
+        { "value": "tab", "label": "Tab" }
+      ],
       "default": "2"
     },
     "defaultTimezone": {
@@ -25,36 +37,63 @@
       "title": "Default timestamp unit",
       "description": "Default precision for timestamp conversion.",
       "enum": ["seconds", "milliseconds"],
+      "presentation": "segmented",
+      "enumOptions": [
+        { "value": "seconds", "label": "Seconds (s)" },
+        { "value": "milliseconds", "label": "Milliseconds (ms)" }
+      ],
       "default": "milliseconds"
     },
     "maxHistoryItems": {
       "type": "integer",
       "title": "Recent tools / history limit",
       "description": "Maximum number of recent tools and per-tool history entries kept in storage.",
+      "presentation": "slider",
+      "minimum": 5,
+      "maximum": 200,
+      "step": 5,
       "default": 50
     },
     "pomodoroFocusMinutes": {
       "type": "integer",
       "title": "Pomodoro focus duration (minutes)",
       "description": "Length of each focus session in minutes.",
+      "presentation": "slider",
+      "minimum": 5,
+      "maximum": 120,
+      "step": 5,
       "default": 25
     },
     "pomodoroBreakMinutes": {
       "type": "integer",
       "title": "Pomodoro short break (minutes)",
       "description": "Length of each short break in minutes.",
+      "presentation": "slider",
+      "minimum": 1,
+      "maximum": 30,
+      "step": 1,
       "default": 5
     },
     "pomodoroLongBreakMinutes": {
       "type": "integer",
       "title": "Pomodoro long break (minutes)",
       "description": "Length of a long break after 4 focus sessions.",
+      "presentation": "slider",
+      "minimum": 5,
+      "maximum": 60,
+      "step": 5,
       "default": 15
     },
     "restoreLastTabs": {
       "type": "boolean",
       "title": "Restore open tool tabs",
       "description": "Reopen the last workspace tabs when Toolset starts.",
+      "default": true
+    },
+    "enableEditorHighlights": {
+      "type": "boolean",
+      "title": "Highlight Regex & Colors in active editor",
+      "description": "Render live styled decorations inside the active editor for Regex matches and Color swatches.",
       "default": true
     }
   }

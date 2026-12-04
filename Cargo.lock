@@ -1001,7 +1001,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 [[package]]
 name = "openidea-plugin"
 version = "0.1.0"
-source = "git+https://github.com/l0ng-ai/openidea?tag=v0.1.50#83364c5423e3a541afcda84ee9e00ca03e7ec6dd"
+source = "git+https://github.com/l0ng-ai/openidea?rev=9ad7f91c046eb2243f5bb748ec38f6bea9429a7c#9ad7f91c046eb2243f5bb748ec38f6bea9429a7c"
 dependencies = [
  "serde",
  "serde_json",
@@ -1010,7 +1010,7 @@ dependencies = [
 
 [[package]]
 name = "openidea-toolset"
-version = "0.6.3"
+version = "0.7.0"
 dependencies = [
  "aes",
  "aes-gcm",

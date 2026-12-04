@@ -115,6 +115,15 @@ export default function PomodoroTool({ locale, settings, pomodoro, onPomodoroCha
           <button type="button" className="ts-btn" onClick={() => switchPhase(pomodoro.phase as "focus" | "shortBreak" | "longBreak")}>
             {tx(locale, "Reset", "重置")}
           </button>
+          <button
+            type="button"
+            className="ts-btn"
+            onClick={() => {
+              bridge.rpc("ui.togglePomodoroOverlay", {}).catch(() => {});
+            }}
+          >
+            {tx(locale, "Floating Overlay", "悬浮计时窗")}
+          </button>
         </div>
       </div>
     </div>

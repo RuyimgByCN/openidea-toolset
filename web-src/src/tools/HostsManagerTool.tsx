@@ -21,8 +21,18 @@ export default function HostsManagerTool({ locale, hostsProfiles, onSaveHostsPro
   const [selectedId, setSelectedId] = useState(profiles[0].id);
   const [compiled, setCompiled] = useState<CompiledHosts | null>(null);
   const [viewMode, setViewMode] = useState<"edit" | "merged">("edit");
+  const [watchNotice, setWatchNotice] = useState<string | null>(null);
 
   const active = profiles.find((p) => p.id === selectedId) ?? profiles[0];
+
+  useEffect(() => {
+    if (!bridge.isHosted) return;
+    return bridge.onPush((msg) => {
+      if (msg.op === "hosts-files-changed" && Array.isArray(msg.paths)) {
+        setWatchNotice(tx(locale, `Watched file changed: ${msg.paths.join(", ")}`, `监听文件已更新：${msg.paths.join(", ")}`));
+      }
+    });
+  }, [locale]);
 
   useEffect(() => {
     if (hostsProfiles.length === 0 && bridge.isHosted) {
@@ -77,8 +87,26 @@ export default function HostsManagerTool({ locale, hostsProfiles, onSaveHostsPro
           <button type="button" className="ts-btn sm" disabled={!compiled?.merged} onClick={() => compiled && saveHostFile("hosts", compiled.merged)}>
             {tx(locale, "Export File", "导出文件")}
           </button>
+          <button
+            type="button"
+            className="ts-btn sm"
+            onClick={() => {
+              bridge
+                .rpc<{ path: string | null }>("hosts.pickFile", { title: tx(locale, "Watch Hosts File", "选择并监听 Hosts 文件") })
+                .then((res) => {
+                  if (res?.path) {
+                    setWatchNotice(tx(locale, `Watching ${res.path}`, `正在监听文件：${res.path}`));
+                  }
+                })
+                .catch(() => {});
+            }}
+          >
+            {tx(locale, "Watch File", "选择并监听")}
+          </button>
         </div>
       </div>
+
+      {watchNotice && <div className="ts-ok">{watchNotice}</div>}
 
       {compiled && (
         <div className="ts-row">

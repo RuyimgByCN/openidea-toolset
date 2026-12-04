@@ -21,15 +21,21 @@ use openidea_plugin::search::{SearchItem, SearchPage, SearchProvider, SearchTarg
 use openidea_plugin::text::{offset, position};
 use openidea_plugin::views::{Body, View, ViewEvent, Viewport, Views};
 use openidea_plugin::{
-    Context, Error, Event, EventKind, Invocation, NotificationLevel, PickItem, Plugin, Range, StatusItem,
-    StatusMenuEntry, TextEdit, TextEditor, host, register_plugin,
+    Context, DatabaseTableRef, DecorationColors, Error, Event, EventKind, FileDialog, FileFilter, Invocation,
+    NotificationLevel, PickItem, Plugin, Range, RunAnything, RunAnythingItem, StatusItem, StatusMenuEntry,
+    StyledDecoration, TextEdit, TextEditor, host, register_plugin,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
 pub const VIEW: &str = "toolset";
+pub const VIEW_POMODORO_OVERLAY: &str = "pomodoro-timer";
+pub const VIEW_MODAL_DIALOG: &str = "toolset-modal";
 pub const STATUS_ID: &str = "toolset";
+const CTX_POMODORO_OVERLAY: &str = "pomodoroOverlayVisible";
+const DEC_SET_REGEX: &str = "toolset-regex";
+const DEC_SET_COLOR: &str = "toolset-color";
 const MAX_EDITOR_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -46,6 +52,8 @@ pub struct Toolset {
     pub ws_conns: HashMap<String, host::WebSocket>,
     pub active_http: Option<storage::HttpActiveRequest>,
     pub active_ws: Option<storage::WsActiveConfig>,
+    pub pomodoro_overlay_visible: bool,
+    pub highlighted_paths: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -60,6 +68,7 @@ struct SettingsSnapshot {
     pomodoro_break_minutes: u32,
     pomodoro_long_break_minutes: u32,
     restore_last_tabs: bool,
+    enable_editor_highlights: bool,
 }
 
 fn read_settings() -> SettingsSnapshot {
@@ -73,6 +82,7 @@ fn read_settings() -> SettingsSnapshot {
         pomodoro_break_minutes: host::setting_number("pomodoroBreakMinutes").map_or(5, |n| (n as u32).clamp(1, 60)),
         pomodoro_long_break_minutes: host::setting_number("pomodoroLongBreakMinutes").map_or(15, |n| (n as u32).clamp(1, 90)),
         restore_last_tabs: host::setting_bool("restoreLastTabs").unwrap_or(true),
+        enable_editor_highlights: host::setting_bool("enableEditorHighlights").unwrap_or(true),
     }
 }
 
@@ -101,21 +111,24 @@ fn refresh_status_menu() {
     let locale = effective_locale();
     let zh = catalog::is_zh(&locale);
     let pomo = storage::load_pomodoro();
-    let status_text = if pomo.running {
+    let (status_text, tooltip) = if pomo.running {
         let m = pomo.remaining_seconds / 60;
         let s = pomo.remaining_seconds % 60;
         let tag = match pomo.phase.as_str() {
             "shortBreak" | "longBreak" => if zh { "休息" } else { "Break" },
             _ => if zh { "专注" } else { "Focus" },
         };
-        format!("{tag} {m:02}:{s:02}")
+        (format!("{m:02}:{s:02}"), format!("Toolset — {tag} {m:02}:{s:02}"))
     } else {
-        "Toolset".into()
+        (
+            String::new(),
+            if zh { "Toolset — 开发者工具箱" } else { "Toolset — Developer Utilities" }.into(),
+        )
     };
 
     let item = StatusItem {
         text: status_text,
-        tooltip: Some(if zh { "Toolset — 开发者工具箱" } else { "Toolset — Developer Utilities" }.into()),
+        tooltip: Some(tooltip),
         command: Some("open".into()),
     };
 
@@ -186,8 +199,86 @@ fn refresh_status_menu() {
         },
         "pomodoro-toggle",
     ));
+    menu.push(StatusMenuEntry::action(
+        if zh { "悬浮番茄钟" } else { "Floating Pomodoro" },
+        "toggle-pomodoro-overlay",
+    ));
+    menu.push(StatusMenuEntry::Separator);
+    menu.push(StatusMenuEntry::action(
+        if zh { "独立大窗打开 Toolset" } else { "Open Standalone Window" },
+        "open-toolset-dialog",
+    ));
+    menu.push(StatusMenuEntry::action(
+        if zh { "管理权限…" } else { "Manage Permissions…" },
+        "open-permissions",
+    ));
+    menu.push(StatusMenuEntry::action(
+        if zh { "打开设置…" } else { "Open Settings…" },
+        "open-settings",
+    ));
 
     let _ = host::set_status_item_menu(STATUS_ID, &item, &menu);
+}
+
+fn broadcast_all_views(msg: &str) {
+    let _ = host::post_view_message(VIEW, msg);
+    let _ = host::post_view_message(VIEW_MODAL_DIALOG, msg);
+    let _ = host::post_view_message(VIEW_POMODORO_OVERLAY, msg);
+}
+
+fn set_pomodoro_overlay_visible(plugin: &mut Toolset, visible: bool) {
+    plugin.pomodoro_overlay_visible = visible;
+    let _ = host::set_context(CTX_POMODORO_OVERLAY, visible);
+    if visible {
+        let _ = host::post_view_message(
+            VIEW_POMODORO_OVERLAY,
+            &json!({
+                "op": "pomodoro-sync",
+                "locale": effective_locale(),
+                "pomodoro": storage::load_pomodoro(),
+            })
+            .to_string(),
+        );
+    }
+}
+
+fn toggle_or_reset_pomodoro(reset: bool) -> Result<storage::PomodoroState, Error> {
+    let pomo = if reset {
+        storage::PomodoroState {
+            phase: "focus".into(),
+            running: false,
+            remaining_seconds: read_settings().pomodoro_focus_minutes * 60,
+            completed_cycles: 0,
+            end_epoch_ms: None,
+        }
+    } else {
+        let mut p = storage::load_pomodoro();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        if p.running {
+            if let Some(end) = p.end_epoch_ms {
+                p.remaining_seconds = ((end - now_ms).max(0) / 1000) as u32;
+            }
+            p.running = false;
+            p.end_epoch_ms = None;
+        } else {
+            if p.remaining_seconds == 0 {
+                p.remaining_seconds = read_settings().pomodoro_focus_minutes * 60;
+            }
+            p.running = true;
+            p.end_epoch_ms = Some(now_ms + i64::from(p.remaining_seconds) * 1000);
+        }
+        p
+    };
+    storage::save_json(storage::KEY_POMODORO, &pomo)?;
+    refresh_status_menu();
+    broadcast_all_views(&json!({ "op": "pomodoro-sync", "locale": effective_locale(), "pomodoro": pomo }).to_string());
+    Ok(pomo)
+}
+
+fn clear_all_highlights(plugin: &mut Toolset) {
+    let _ = host::clear_decorations(DEC_SET_REGEX);
+    let _ = host::clear_decorations(DEC_SET_COLOR);
+    plugin.highlighted_paths.clear();
 }
 
 impl Plugin for Toolset {
@@ -195,6 +286,9 @@ impl Plugin for Toolset {
         storage::scrub_persisted_secrets();
         let _ = host::subscribe(EventKind::WebsocketReady);
         let _ = host::subscribe(EventKind::SettingsChanged);
+        let _ = host::subscribe(EventKind::WatchedFilesChanged);
+        let _ = host::subscribe(EventKind::ProjectClosed);
+        let _ = host::set_context(CTX_POMODORO_OVERLAY, self.pomodoro_overlay_visible);
         refresh_status_menu();
         Ok(())
     }
@@ -236,33 +330,58 @@ impl Plugin for Toolset {
                         if closed {
                             self.ws_conns.remove(&tid);
                         }
-                        let _ = host::post_view_message(
-                            VIEW,
-                            &json!({
-                                "op": "ws-event",
-                                "tabId": tid,
-                                "messages": msgs,
-                                "closed": closed,
-                            })
-                            .to_string(),
-                        );
+                        let msg = json!({
+                            "op": "ws-event",
+                            "tabId": tid,
+                            "messages": msgs,
+                            "closed": closed,
+                        })
+                        .to_string();
+                        let _ = host::post_view_message(VIEW, &msg);
+                        let _ = host::post_view_message(VIEW_MODAL_DIALOG, &msg);
                     }
+                }
+                Event::WatchedFilesChanged(changed) => {
+                    let mut paths = Vec::new();
+                    paths.extend(changed.created.iter().cloned());
+                    paths.extend(changed.modified.iter().cloned());
+                    paths.extend(changed.removed.iter().cloned());
+                    let msg = json!({
+                        "op": "hosts-files-changed",
+                        "project": changed.project,
+                        "paths": paths,
+                        "created": changed.created,
+                        "modified": changed.modified,
+                        "removed": changed.removed,
+                    })
+                    .to_string();
+                    let _ = host::post_view_message(VIEW, &msg);
+                    let _ = host::post_view_message(VIEW_MODAL_DIALOG, &msg);
+                }
+                Event::ProjectClosed(_) => {
+                    self.ws_conns.clear();
+                    self.active_http = None;
+                    self.active_ws = None;
+                    set_pomodoro_overlay_visible(self, false);
+                    clear_all_highlights(self);
                 }
                 Event::Other { kind, .. } if kind == "settings-changed" => {
                     refresh_status_menu();
                     let settings = read_settings();
+                    if !settings.enable_editor_highlights {
+                        clear_all_highlights(self);
+                    }
                     let (locale, ide_locale, language_pref) = effective_locale_info();
-                    let _ = host::post_view_message(
-                        VIEW,
-                        &json!({
-                            "op": "settings-sync",
-                            "settings": settings,
-                            "locale": locale,
-                            "ideLocale": ide_locale,
-                            "languagePref": language_pref,
-                        })
-                        .to_string(),
-                    );
+                    let msg = json!({
+                        "op": "settings-sync",
+                        "settings": settings,
+                        "locale": locale,
+                        "ideLocale": ide_locale,
+                        "languagePref": language_pref,
+                    })
+                    .to_string();
+                    let _ = host::post_view_message(VIEW, &msg);
+                    let _ = host::post_view_message(VIEW_MODAL_DIALOG, &msg);
                 }
                 _ => {}
             }
@@ -438,38 +557,70 @@ impl Plugin for Toolset {
                 }
             }
             "pomodoro-toggle" => {
-                let mut pomo = storage::load_pomodoro();
-                let now_ms = chrono::Utc::now().timestamp_millis();
-                if pomo.running {
-                    if let Some(end) = pomo.end_epoch_ms {
-                        let rem = ((end - now_ms).max(0) / 1000) as u32;
-                        pomo.remaining_seconds = rem;
-                    }
-                    pomo.running = false;
-                    pomo.end_epoch_ms = None;
-                } else {
-                    if pomo.remaining_seconds == 0 {
-                        pomo.remaining_seconds = read_settings().pomodoro_focus_minutes * 60;
-                    }
-                    pomo.running = true;
-                    pomo.end_epoch_ms = Some(now_ms + i64::from(pomo.remaining_seconds) * 1000);
-                }
-                storage::save_json(storage::KEY_POMODORO, &pomo)?;
-                refresh_status_menu();
-                let _ = host::post_view_message(VIEW, &json!({ "op": "pomodoro-sync", "pomodoro": pomo }).to_string());
+                toggle_or_reset_pomodoro(false)?;
                 Ok(None)
             }
             "pomodoro-reset" => {
-                let pomo = storage::PomodoroState {
-                    phase: "focus".into(),
-                    running: false,
-                    remaining_seconds: read_settings().pomodoro_focus_minutes * 60,
-                    completed_cycles: 0,
-                    end_epoch_ms: None,
-                };
-                storage::save_json(storage::KEY_POMODORO, &pomo)?;
-                refresh_status_menu();
-                let _ = host::post_view_message(VIEW, &json!({ "op": "pomodoro-sync", "pomodoro": pomo }).to_string());
+                toggle_or_reset_pomodoro(true)?;
+                Ok(None)
+            }
+            "toggle-pomodoro-overlay" => {
+                let next = !self.pomodoro_overlay_visible;
+                set_pomodoro_overlay_visible(self, next);
+                Ok(None)
+            }
+            "hide-pomodoro-overlay" => {
+                set_pomodoro_overlay_visible(self, false);
+                Ok(None)
+            }
+            "open-toolset-dialog" => {
+                host::reveal_view(VIEW_MODAL_DIALOG)?;
+                Ok(None)
+            }
+            "open-settings" => {
+                host::open_settings(None)?;
+                Ok(None)
+            }
+            "open-permissions" => {
+                host::open_permissions()?;
+                Ok(None)
+            }
+            "open-as-text" => {
+                let editor = ctx.editor().ok_or_else(|| Error::Invalid("Focus an editor first".into()))?;
+                let sel = editor.selections()?.into_iter().next();
+                host::open_editor_as_text(&editor.path(), sel)?;
+                Ok(None)
+            }
+            "generate-pojo-from-table" => {
+                let project = ctx.project().ok_or_else(|| Error::Invalid("Open a project first".into()))?;
+                let raw = arg.map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| {
+                    Error::Invalid("Select a database table from Database Explorer context menu".into())
+                })?;
+                let table_ref: DatabaseTableRef = serde_json::from_str(raw)
+                    .map_err(|e| Error::Invalid(format!("Invalid database table reference: {e}")))?;
+                let schema = project.database_table_schema(&table_ref)?;
+                let sample_json = sql_tools::database_table_to_sample_json(&schema);
+                self.open_tool_with(PendingOpen {
+                    tool_id: "pojo-gen".into(),
+                    input_text: Some(sample_json),
+                    image_base64: None,
+                })?;
+                Ok(None)
+            }
+            "generate-mock-from-table" => {
+                let project = ctx.project().ok_or_else(|| Error::Invalid("Open a project first".into()))?;
+                let raw = arg.map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| {
+                    Error::Invalid("Select a database table from Database Explorer context menu".into())
+                })?;
+                let table_ref: DatabaseTableRef = serde_json::from_str(raw)
+                    .map_err(|e| Error::Invalid(format!("Invalid database table reference: {e}")))?;
+                let schema = project.database_table_schema(&table_ref)?;
+                let preset = sql_tools::database_table_to_mock_preset(&table_ref.table, &schema);
+                self.open_tool_with(PendingOpen {
+                    tool_id: "mock-data".into(),
+                    input_text: Some(preset.to_string()),
+                    image_base64: None,
+                })?;
                 Ok(None)
             }
             "http-send" => {
@@ -661,14 +812,15 @@ impl SearchProvider for Toolset {
 
 impl Views for Toolset {
     fn render(&mut self, view: &str, _viewport: Option<Viewport>, _ctx: &Invocation) -> Result<View, Error> {
-        if view != VIEW {
-            return Err(Error::NotFound(view.into()));
+        match view {
+            VIEW | VIEW_MODAL_DIALOG => Ok(View::new(Body::Message("Toolset is shown in its web view.".into()))),
+            VIEW_POMODORO_OVERLAY => Ok(View::new(Body::Message("Pomodoro timer overlay.".into()))),
+            _ => Err(Error::NotFound(view.into())),
         }
-        Ok(View::new(Body::Message("Toolset is shown in its web view.".into())))
     }
 
     fn handle(&mut self, view: &str, event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
-        if view != VIEW {
+        if !matches!(view, VIEW | VIEW_MODAL_DIALOG | VIEW_POMODORO_OVERLAY) {
             return Err(Error::NotFound(view.into()));
         }
         let ViewEvent::Message(raw) = event else {
@@ -677,12 +829,47 @@ impl Views for Toolset {
         let Ok(msg) = serde_json::from_str::<Value>(&raw) else {
             return Ok(());
         };
+        if view == VIEW_POMODORO_OVERLAY {
+            match msg.get("op").and_then(Value::as_str) {
+                Some("ready") => {
+                    let _ = host::post_view_message(
+                        VIEW_POMODORO_OVERLAY,
+                        &json!({
+                            "op": "init",
+                            "locale": effective_locale(),
+                            "pomodoro": storage::load_pomodoro(),
+                        })
+                        .to_string(),
+                    );
+                }
+                Some("pomodoro-action") => match msg.get("action").and_then(Value::as_str) {
+                    Some("toggle") => {
+                        let _ = toggle_or_reset_pomodoro(false);
+                    }
+                    Some("reset") => {
+                        let _ = toggle_or_reset_pomodoro(true);
+                    }
+                    Some("open") => {
+                        let _ = self.open_tool_with(PendingOpen {
+                            tool_id: "pomodoro".into(),
+                            input_text: None,
+                            image_base64: None,
+                        });
+                    }
+                    Some("hide") => set_pomodoro_overlay_visible(self, false),
+                    _ => {}
+                },
+                _ => {}
+            }
+            return Ok(());
+        }
         match msg.get("op").and_then(Value::as_str) {
             Some("ready") => {
                 let settings = read_settings();
                 let (locale, ide_locale, language_pref) = effective_locale_info();
                 let init = json!({
                     "op": "init",
+                    "view": view,
                     "locale": locale,
                     "ideLocale": ide_locale,
                     "languagePref": language_pref,
@@ -695,9 +882,10 @@ impl Views for Toolset {
                     "regexHistory": storage::load_regex_history(),
                     "hostsProfiles": storage::load_hosts_profiles(),
                     "pomodoro": storage::load_pomodoro(),
+                    "pomodoroOverlayVisible": self.pomodoro_overlay_visible,
                     "pending": self.pending_open.take(),
                 });
-                let _ = host::post_view_message(VIEW, &init.to_string());
+                let _ = host::post_view_message(view, &init.to_string());
             }
             Some("rpc") => {
                 let id = msg.get("id").cloned().unwrap_or(Value::Null);
@@ -707,7 +895,7 @@ impl Views for Toolset {
                     Ok(data) => json!({ "op": "rpc-result", "id": id, "ok": true, "data": data }),
                     Err(err) => json!({ "op": "rpc-result", "id": id, "ok": false, "error": err.to_string() }),
                 };
-                let _ = host::post_view_message(VIEW, &reply.to_string());
+                let _ = host::post_view_message(view, &reply.to_string());
             }
             _ => {}
         }
@@ -715,7 +903,156 @@ impl Views for Toolset {
     }
 }
 
-register_plugin!(Toolset, views, search);
+impl RunAnything for Toolset {
+    fn suggest(&mut self, _project: &str, prefix: &str, text: &str) -> Vec<RunAnythingItem> {
+        let locale = effective_locale();
+        let zh = catalog::is_zh(&locale);
+        let q = text.trim();
+        let q_lower = q.to_ascii_lowercase();
+        let mut out = Vec::new();
+
+        if q_lower == "uuid" || q.is_empty() {
+            let sample = uuid::Uuid::new_v4().to_string();
+            out.push(RunAnythingItem {
+                label: if zh { "生成并复制 UUID v4".into() } else { "Generate & copy UUID v4".into() },
+                detail: Some(sample),
+                line: Some(format!("{prefix} uuid")),
+            });
+        }
+        if q_lower == "now" || q_lower == "time" || q.is_empty() {
+            let now = chrono::Utc::now();
+            out.push(RunAnythingItem {
+                label: if zh { "复制当前时间戳与 ISO 时间".into() } else { "Copy current Unix timestamp & ISO time".into() },
+                detail: Some(format!("{}s / {}", now.timestamp(), now.to_rfc3339())),
+                line: Some(format!("{prefix} now")),
+            });
+        }
+        if let Some(arg) = q.strip_prefix("b64 ").or_else(|| q.strip_prefix("base64 ")) {
+            let enc = STANDARD.encode(arg.as_bytes());
+            out.push(RunAnythingItem {
+                label: if zh { "复制 Base64 编码结果".into() } else { "Copy Base64 encoded result".into() },
+                detail: Some(enc),
+                line: Some(format!("{prefix} b64 {arg}")),
+            });
+        } else if q_lower == "pomo" || q_lower == "pomodoro" || q.is_empty() {
+            let pomo = storage::load_pomodoro();
+            let state_label = if pomo.running {
+                if zh { "计时中（点击暂停）" } else { "Running (pause)" }
+            } else if zh {
+                "已暂停（点击开始）"
+            } else {
+                "Paused (start)"
+            };
+            out.push(RunAnythingItem {
+                label: if zh { "切换番茄钟启停".into() } else { "Toggle Pomodoro Timer".into() },
+                detail: Some(state_label.into()),
+                line: Some(format!("{prefix} pomo")),
+            });
+            out.push(RunAnythingItem {
+                label: if zh { "显示 / 隐藏悬浮番茄钟".into() } else { "Toggle Floating Pomodoro Overlay".into() },
+                detail: None,
+                line: Some(format!("{prefix} overlay")),
+            });
+        }
+        if let Some(arg) = q.strip_prefix("sha256 ") {
+            if let Ok(digest) = crypto::hash_digest(arg, "utf8", "sha256", None, "utf8", "hex") {
+                out.push(RunAnythingItem {
+                    label: if zh { "复制 SHA-256 摘要".into() } else { "Copy SHA-256 digest".into() },
+                    detail: Some(digest),
+                    line: Some(format!("{prefix} sha256 {arg}")),
+                });
+            }
+        }
+
+        let mut scored: Vec<(i32, &catalog::ToolMeta)> = catalog::TOOLS
+            .iter()
+            .filter_map(|m| catalog::score_tool(m, q).map(|s| (s, m)))
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(b.1.id)));
+        for (_, meta) in scored.into_iter().take(10) {
+            out.push(RunAnythingItem {
+                label: catalog::title_for_locale(meta, &locale).to_owned(),
+                detail: Some(catalog::desc_for_locale(meta, &locale).to_owned()),
+                line: Some(format!("{prefix} {}", meta.id)),
+            });
+        }
+        out
+    }
+
+    fn run(&mut self, _project: &str, prefix: &str, line: &str) -> bool {
+        let rest = line
+            .trim()
+            .strip_prefix(prefix)
+            .unwrap_or(line)
+            .trim();
+        let zh = catalog::is_zh(&effective_locale());
+        if rest.is_empty() {
+            return host::reveal_view(VIEW).is_ok();
+        }
+        if rest.eq_ignore_ascii_case("uuid") {
+            let val = uuid::Uuid::new_v4().to_string();
+            let _ = host::copy_to_clipboard(&val);
+            host::notify(NotificationLevel::Info, "Toolset", &format!("UUID: {val}"));
+            return true;
+        }
+        if rest.eq_ignore_ascii_case("now") || rest.eq_ignore_ascii_case("time") {
+            let now = chrono::Utc::now();
+            let val = format!("{}", now.timestamp_millis());
+            let _ = host::copy_to_clipboard(&val);
+            host::notify(NotificationLevel::Info, "Toolset", &format!("{} ({val} ms)", now.to_rfc3339()));
+            return true;
+        }
+        if rest.eq_ignore_ascii_case("pomo") || rest.eq_ignore_ascii_case("pomodoro") {
+            return toggle_or_reset_pomodoro(false).is_ok();
+        }
+        if rest.eq_ignore_ascii_case("overlay") {
+            let next = !self.pomodoro_overlay_visible;
+            set_pomodoro_overlay_visible(self, next);
+            return true;
+        }
+        if rest.eq_ignore_ascii_case("settings") {
+            return host::open_settings(None).is_ok();
+        }
+        if let Some(arg) = rest.strip_prefix("b64 ").or_else(|| rest.strip_prefix("base64 ")) {
+            let enc = STANDARD.encode(arg.as_bytes());
+            let _ = host::copy_to_clipboard(&enc);
+            host::notify(
+                NotificationLevel::Info,
+                "Toolset",
+                &format!("{}: {enc}", if zh { "已复制 Base64" } else { "Copied Base64" }),
+            );
+            return true;
+        }
+        if let Some(arg) = rest.strip_prefix("sha256 ") {
+            if let Ok(digest) = crypto::hash_digest(arg, "utf8", "sha256", None, "utf8", "hex") {
+                let _ = host::copy_to_clipboard(&digest);
+                host::notify(NotificationLevel::Info, "Toolset", &format!("SHA-256: {digest}"));
+                return true;
+            }
+        }
+        let tool_id = if catalog::find_tool(rest).is_some() {
+            Some(rest)
+        } else {
+            catalog::TOOLS
+                .iter()
+                .filter_map(|m| catalog::score_tool(m, rest).map(|s| (s, m.id)))
+                .max_by_key(|(s, _)| *s)
+                .map(|(_, id)| id)
+        };
+        if let Some(id) = tool_id {
+            return self
+                .open_tool_with(PendingOpen {
+                    tool_id: id.into(),
+                    input_text: None,
+                    image_base64: None,
+                })
+                .is_ok();
+        }
+        false
+    }
+}
+
+register_plugin!(Toolset, views, search, run_anything);
 
 // --- Editor Selection & Transform Helpers ---
 
@@ -943,6 +1280,112 @@ pub fn handle_rpc(plugin: &mut Toolset, method: &str, params: &Value, ctx: &Invo
                 generators::apply_regex_replace(&pattern, &flags, &replacement, s)
             })?;
             Ok(json!({ "applied": true }))
+        }
+        "regex.highlightEditor" => {
+            let editor = ctx.editor().ok_or_else(|| Error::Invalid("Focus an editor first".into()))?;
+            let path = editor.path();
+            if params.get("clear").and_then(Value::as_bool) == Some(true) || !read_settings().enable_editor_highlights {
+                host::set_styled_decorations(&path, DEC_SET_REGEX, &[])?;
+                return Ok(json!({ "count": 0, "cleared": true }));
+            }
+            let pattern = p_str(params, "pattern");
+            let flags = p_str(params, "flags");
+            if pattern.trim().is_empty() {
+                host::set_styled_decorations(&path, DEC_SET_REGEX, &[])?;
+                return Ok(json!({ "count": 0 }));
+            }
+            let text = editor.document()?.text;
+            let eval = generators::eval_regex(pattern, flags, &text, None);
+            if let Some(err) = eval.get("error").and_then(Value::as_str) {
+                return Err(Error::Invalid(err.to_owned()));
+            }
+            let matches = eval.get("matches").and_then(Value::as_array).cloned().unwrap_or_default();
+            let decorations: Vec<StyledDecoration> = matches
+                .iter()
+                .take(200)
+                .filter_map(|m| {
+                    let s = m.get("s").and_then(Value::as_u64)? as usize;
+                    let e = m.get("e").and_then(Value::as_u64)? as usize;
+                    let matched_text = m.get("text").and_then(Value::as_str).unwrap_or("");
+                    if e < s || e > text.len() {
+                        return None;
+                    }
+                    Some(StyledDecoration {
+                        range: Range {
+                            start: position(&text, s),
+                            end: position(&text, e),
+                        },
+                        style: "info".into(),
+                        hover: Some(format!("Regex match: {matched_text}")),
+                        after: None,
+                        markdown_hover: None,
+                        colors: Some(DecorationColors {
+                            background: Some("#3574f033".into()),
+                            foreground: Some("#3574f0".into()),
+                        }),
+                    })
+                })
+                .collect();
+            let count = decorations.len();
+            host::set_styled_decorations(&path, DEC_SET_REGEX, &decorations)?;
+            if !plugin.highlighted_paths.contains(&path) {
+                plugin.highlighted_paths.push(path);
+            }
+            Ok(json!({ "count": count }))
+        }
+        "color.highlightEditor" => {
+            let editor = ctx.editor().ok_or_else(|| Error::Invalid("Focus an editor first".into()))?;
+            let path = editor.path();
+            if params.get("clear").and_then(Value::as_bool) == Some(true) || !read_settings().enable_editor_highlights {
+                host::set_styled_decorations(&path, DEC_SET_COLOR, &[])?;
+                return Ok(json!({ "count": 0, "cleared": true }));
+            }
+            let text = editor.document()?.text;
+            let filter_hex = params
+                .get("color")
+                .and_then(Value::as_str)
+                .map(|c| c.trim().to_ascii_lowercase())
+                .filter(|c| c.starts_with('#') && c.len() == 7);
+            let pattern = if let Some(ref hex) = filter_hex {
+                regex_lite_escape_hex(hex)
+            } else {
+                r"#[0-9a-fA-F]{6}\b".to_owned()
+            };
+            let eval = generators::eval_regex(&pattern, "i", &text, None);
+            let matches = eval.get("matches").and_then(Value::as_array).cloned().unwrap_or_default();
+            let decorations: Vec<StyledDecoration> = matches
+                .iter()
+                .take(100)
+                .filter_map(|m| {
+                    let s = m.get("s").and_then(Value::as_u64)? as usize;
+                    let e = m.get("e").and_then(Value::as_u64)? as usize;
+                    let raw_hex = m.get("text").and_then(Value::as_str)?;
+                    if e <= s || e > text.len() || raw_hex.len() != 7 {
+                        return None;
+                    }
+                    let hex_lower = raw_hex.to_ascii_lowercase();
+                    Some(StyledDecoration {
+                        range: Range {
+                            start: position(&text, s),
+                            end: position(&text, e),
+                        },
+                        style: "info".into(),
+                        hover: Some(format!("Color swatch {raw_hex}")),
+                        after: Some(" ■".into()),
+                        markdown_hover: None,
+                        colors: Some(DecorationColors {
+                            background: Some(format!("{hex_lower}28")),
+                            foreground: Some(hex_lower),
+                        }),
+                    })
+                })
+                .collect();
+            let count = decorations.len();
+            host::set_styled_decorations(&path, DEC_SET_COLOR, &decorations)?;
+            if !plugin.highlighted_paths.contains(&path) {
+                plugin.highlighted_paths.push(path);
+            }
+            Ok(json!({ "count": count }))
         }
 
         // --- Formats ---
@@ -1211,6 +1654,32 @@ pub fn handle_rpc(plugin: &mut Toolset, method: &str, params: &Value, ctx: &Invo
                 .map_err(|e| Error::Invalid(e.to_string()))?;
             Ok(extra_tools::compile_hosts(&profiles))
         }
+        "hosts.pickFile" => {
+            let title = params.get("title").and_then(Value::as_str).unwrap_or("Import Hosts File");
+            let dialog = FileDialog {
+                save: false,
+                name: Some("hosts".into()),
+                filters: vec![FileFilter {
+                    name: "Hosts / Text Files".into(),
+                    extensions: vec!["txt".into(), "hosts".into(), "conf".into()],
+                }],
+            };
+            let picked = host::pick_file(title, &dialog)?;
+            if let Some(ref p) = picked {
+                let _ = host::watch_paths(&[p.as_str()]);
+            }
+            Ok(json!({ "path": picked }))
+        }
+        "hosts.watchPaths" => {
+            let paths: Vec<String> = params
+                .get("paths")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(Value::as_str).map(ToOwned::to_owned).collect())
+                .unwrap_or_default();
+            let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+            host::watch_paths(&refs)?;
+            Ok(json!({ "watching": paths.len() }))
+        }
         "storage.saveHosts" => {
             let profiles: Vec<storage::HostProfile> = serde_json::from_value(params.get("profiles").cloned().unwrap_or(json!([])))
                 .map_err(|e| Error::Invalid(e.to_string()))?;
@@ -1244,6 +1713,14 @@ pub fn handle_rpc(plugin: &mut Toolset, method: &str, params: &Value, ctx: &Invo
             let (clean, _) = storage::sanitize_http_active(&req);
             storage::save_json(storage::KEY_HTTP_ACTIVE, &clean)?;
             extra_tools::execute_http_request(&req)
+        }
+        "http.sendStream" => {
+            let req: storage::HttpActiveRequest = serde_json::from_value(params.clone())
+                .map_err(|e| Error::Invalid(format!("Invalid HTTP request payload: {e}")))?;
+            plugin.active_http = Some(req.clone());
+            let (clean, _) = storage::sanitize_http_active(&req);
+            storage::save_json(storage::KEY_HTTP_ACTIVE, &clean)?;
+            extra_tools::execute_http_request_stream(&req, &req.tab_id)
         }
 
         // --- TOTP, Certs, CSV/Table, Text Convert, Mock & WebSocket (v0.4.0) ---
@@ -1482,7 +1959,31 @@ pub fn handle_rpc(plugin: &mut Toolset, method: &str, params: &Value, ctx: &Invo
                 .map_err(|e| Error::Invalid(format!("Invalid pomodoro state: {e}")))?;
             storage::save_json(storage::KEY_POMODORO, &pomo)?;
             refresh_status_menu();
+            let _ = host::post_view_message(
+                VIEW_POMODORO_OVERLAY,
+                &json!({ "op": "pomodoro-sync", "locale": effective_locale(), "pomodoro": pomo }).to_string(),
+            );
             Ok(json!({ "saved": true }))
+        }
+        "ui.openSettings" => {
+            host::open_settings(None)?;
+            Ok(json!({ "opened": true }))
+        }
+        "ui.openPermissions" => {
+            host::open_permissions()?;
+            Ok(json!({ "opened": true }))
+        }
+        "ui.openDialog" => {
+            host::reveal_view(VIEW_MODAL_DIALOG)?;
+            Ok(json!({ "opened": true }))
+        }
+        "ui.togglePomodoroOverlay" => {
+            let visible = params
+                .get("visible")
+                .and_then(Value::as_bool)
+                .unwrap_or(!plugin.pomodoro_overlay_visible);
+            set_pomodoro_overlay_visible(plugin, visible);
+            Ok(json!({ "visible": plugin.pomodoro_overlay_visible }))
         }
         "notify" => {
             let level = match p_str(params, "level") {
@@ -1495,6 +1996,18 @@ pub fn handle_rpc(plugin: &mut Toolset, method: &str, params: &Value, ctx: &Invo
         }
         _ => Err(Error::NotFound(format!("unknown rpc method {method}"))),
     }
+}
+
+fn regex_lite_escape_hex(hex: &str) -> String {
+    let mut out = String::with_capacity(hex.len() + 4);
+    for ch in hex.chars() {
+        if matches!(ch, '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out.push_str(r"\b");
+    out
 }
 
 #[cfg(test)]
@@ -2690,5 +3203,112 @@ mod tests {
         assert_eq!(parsed["app"]["path"], "C:\\temp\\");
         assert_eq!(parsed["app"]["mode"], "safe");
         assert_eq!(parsed["app"]["data"], "C:\\temp\\data");
+    }
+
+    #[test]
+    fn api_121_run_anything_database_overlay_highlights_and_lifecycle() {
+        use openidea_plugin::{DatabaseColumn, DatabaseTableSchema};
+
+        let host = MockHost::install().with_capabilities(&[
+            "project.read",
+            "editor.read",
+            "editor.write",
+            "clipboard",
+            "storage",
+            "events",
+            "database.schema",
+        ]);
+        host.set_project_root(Some("/proj"));
+        let mut plugin = Toolset::default();
+        plugin.activate(&host.context("ruyimg.toolset")).unwrap();
+
+        // 1. RunAnything suggestions & inline execution
+        let suggestions = plugin.suggest("/proj", "ts", "uuid");
+        assert!(suggestions.iter().any(|item| item.line.as_deref() == Some("ts uuid")));
+        assert!(plugin.run("/proj", "ts", "ts uuid"));
+        assert!(uuid::Uuid::parse_str(host.clipboard().as_deref().unwrap_or("")).is_ok());
+
+        let b64_suggestions = plugin.suggest("/proj", "ts", "b64 hello");
+        assert!(b64_suggestions.iter().any(|s| s.detail.as_deref() == Some("aGVsbG8=")));
+        assert!(plugin.run("/proj", "ts", "ts b64 hello"));
+        assert_eq!(host.clipboard().as_deref(), Some("aGVsbG8="));
+
+        // 2. Database table schema -> POJO & Mock presets
+        let table_ref = DatabaseTableRef {
+            source_id: "ds-1".into(),
+            catalog: None,
+            schema: "public".into(),
+            table: "app_users".into(),
+        };
+        let schema = DatabaseTableSchema {
+            columns: vec![
+                DatabaseColumn {
+                    name: "id".into(),
+                    data_type: "BIGINT".into(),
+                    nullable: false,
+                    primary_key: true,
+                    default_value: None,
+                    comment: Some("Primary ID".into()),
+                },
+                DatabaseColumn {
+                    name: "user_email".into(),
+                    data_type: "VARCHAR(128)".into(),
+                    nullable: false,
+                    primary_key: false,
+                    default_value: None,
+                    comment: None,
+                },
+            ],
+            comment: None,
+            indexes: vec![],
+            foreign_keys: vec![],
+        };
+        host.set_database_table_schema("/proj", &table_ref, schema);
+        let table_arg = r#"{"sourceId":"ds-1","catalog":null,"schema":"public","table":"app_users"}"#;
+        plugin
+            .run_command("generate-pojo-from-table", &host.invocation(), Some(table_arg))
+            .unwrap();
+        let pending_pojo = plugin.pending_open.take().unwrap();
+        assert_eq!(pending_pojo.tool_id, "pojo-gen");
+        assert!(pending_pojo.input_text.as_deref().unwrap().contains("user@example.com"));
+
+        plugin
+            .run_command("generate-mock-from-table", &host.invocation(), Some(table_arg))
+            .unwrap();
+        let pending_mock = plugin.pending_open.take().unwrap();
+        assert_eq!(pending_mock.tool_id, "mock-data");
+        assert!(pending_mock.input_text.as_deref().unwrap().contains("app_users"));
+        assert!(pending_mock.input_text.as_deref().unwrap().contains("\"type\":\"email\""));
+
+        // 3. Styled decorations for Regex & Color highlights + ProjectClosed cleanup
+        host.open_editor("/proj/src/theme.ts", "typescript", "const accent = \"#3574F0\";\nconst ok = \"#3574F0\";", &[]);
+        let regex_hl = call_view_rpc(
+            &mut plugin,
+            &host,
+            101,
+            "regex.highlightEditor",
+            json!({ "pattern": "#[0-9a-fA-F]{6}", "flags": "" }),
+        );
+        assert_eq!(regex_hl["count"], 2);
+        let color_hl = call_view_rpc(
+            &mut plugin,
+            &host,
+            102,
+            "color.highlightEditor",
+            json!({ "color": "#3574F0" }),
+        );
+        assert_eq!(color_hl["count"], 2);
+        let decs = host.styled_decorations();
+        assert!(decs.contains_key(&(DEC_SET_REGEX.into(), "/proj/src/theme.ts".into())));
+        assert!(decs.contains_key(&(DEC_SET_COLOR.into(), "/proj/src/theme.ts".into())));
+
+        // 4. Floating Pomodoro overlay context & toggle
+        plugin.run_command("toggle-pomodoro-overlay", &host.invocation(), None).unwrap();
+        assert!(plugin.pomodoro_overlay_visible);
+        plugin.handle_events(&[Event::ProjectClosed("/proj".into())], &host.invocation());
+        assert!(!plugin.pomodoro_overlay_visible);
+        let cleared = host.styled_decorations();
+        assert!(!cleared.contains_key(&(DEC_SET_REGEX.into(), "/proj/src/theme.ts".into())));
+        assert!(!cleared.contains_key(&(DEC_SET_COLOR.into(), "/proj/src/theme.ts".into())));
     }
 }

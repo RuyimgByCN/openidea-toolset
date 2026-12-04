@@ -1,0 +1,9 @@
+## 0.7.0 (API 1.21)
+- Upgrade to OpenIDEA Plugin API `^1.21` (`rev = 9ad7f91`) with `[capabilities.reasons]`, `description-file`, and `change-notes-file`.
+- Add `[[contributes.runAnything]]` (`ts` prefix) for instant tool launch, inline UUID/timestamp/Base64/hash generation, and Pomodoro control.
+- Add Database Explorer table context menu actions (`generate-pojo-from-table`, `generate-mock-from-table`) using `database_table_schema`.
+- Add floating `pomodoro-timer` overlay (`[[contributes.overlays]]`) synced with status bar & sidebar, plus standalone `toolset-modal` dialog (`[[contributes.dialogs]]`) and `Open In › Plain Text` (`open_editor_as_text`).
+- Add editor live match & color swatch highlighting via `set_styled_decorations`, HTTP Client SSE streaming via `fetch_stream`, local file picking (`pick_file`) & `watch_paths` reload events, and richer Settings UI (`segmented` & `slider`).
+
+## 0.6.3
+- Escape Java `.properties` keys and values per java.util.Properties specification across Config Diff Format Convert and Format Converter.

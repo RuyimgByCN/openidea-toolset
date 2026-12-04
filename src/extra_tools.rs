@@ -1170,3 +1170,136 @@ pub fn execute_http_request(req: &HttpActiveRequest) -> Result<Value, Error> {
         "elapsedMs": elapsed_ms,
     }))
 }
+
+pub fn execute_http_request_stream(req: &HttpActiveRequest, tab_id: &str) -> Result<Value, Error> {
+    let url = req.url.trim();
+    if url.is_empty() {
+        return Err(Error::Invalid("Request URL cannot be empty".into()));
+    }
+    let lower = url.to_ascii_lowercase();
+    let is_https = lower.starts_with("https://");
+    let is_loopback_http = lower.starts_with("http://localhost")
+        || lower.starts_with("http://127.0.0.1")
+        || lower.starts_with("http://[::1]");
+    if !is_https && !is_loopback_http {
+        return Err(Error::Invalid(
+            "Only HTTPS URLs or loopback HTTP (localhost / 127.0.0.1) can be sent via optional net:ask.".into(),
+        ));
+    }
+
+    let method = if req.method.trim().is_empty() {
+        "GET".to_owned()
+    } else {
+        req.method.trim().to_ascii_uppercase()
+    };
+
+    let body = req
+        .body
+        .as_deref()
+        .filter(|b| !b.is_empty() && !matches!(method.as_str(), "GET" | "HEAD"))
+        .map(|b| b.as_bytes().to_vec());
+
+    let http_req = HttpRequest {
+        method,
+        url: url.to_owned(),
+        headers: req
+            .headers
+            .iter()
+            .filter(|(k, _)| !k.trim().is_empty())
+            .map(|(k, v)| (k.trim().to_owned(), v.clone()))
+            .collect(),
+        body,
+        timeout_ms: Some(req.timeout_ms.unwrap_or(15_000).clamp(500, 30_000)),
+    };
+
+    let t0 = std::time::Instant::now();
+    let Ok(stream) = host::fetch_stream(&http_req) else {
+        return execute_http_request(req);
+    };
+
+    let status = stream.status();
+    let headers = stream.headers();
+    let is_sse = headers
+        .iter()
+        .any(|(k, v)| k.eq_ignore_ascii_case("content-type") && v.to_ascii_lowercase().contains("text/event-stream"));
+
+    let mut body_buf = Vec::new();
+    let mut event_count = 0usize;
+
+    if is_sse {
+        let mut events = stream.events();
+        let mut lines = Vec::new();
+        while event_count < 200 {
+            match events.next(4_000) {
+                Ok(Some(ev)) => {
+                    event_count += 1;
+                    let line = format!("[{}] {}", ev.event, ev.data);
+                    let chunk_msg = json!({
+                        "op": "http-stream-chunk",
+                        "tabId": tab_id,
+                        "event": ev.event,
+                        "data": ev.data,
+                        "done": false,
+                    })
+                    .to_string();
+                    let _ = host::post_view_message("toolset", &chunk_msg);
+                    let _ = host::post_view_message("toolset-modal", &chunk_msg);
+                    lines.push(line);
+                }
+                Ok(None) => break,
+                Err(_) => break,
+            }
+        }
+        let combined = lines.join("\n");
+        body_buf = combined.into_bytes();
+    } else {
+        for _ in 0..64 {
+            match stream.read(65_536, 4_000) {
+                Ok(chunk) => {
+                    if !chunk.bytes.is_empty() {
+                        body_buf.extend_from_slice(&chunk.bytes);
+                        if let Ok(text_part) = std::str::from_utf8(&chunk.bytes) {
+                            let chunk_msg = json!({
+                                "op": "http-stream-chunk",
+                                "tabId": tab_id,
+                                "event": "chunk",
+                                "data": text_part,
+                                "done": chunk.done,
+                            })
+                            .to_string();
+                            let _ = host::post_view_message("toolset", &chunk_msg);
+                            let _ = host::post_view_message("toolset-modal", &chunk_msg);
+                        }
+                    }
+                    if chunk.done {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    }
+
+    let elapsed_ms = t0.elapsed().as_millis() as u64;
+    let is_binary = std::str::from_utf8(&body_buf).is_err();
+    let body_text = if is_binary {
+        format!(
+            "[Binary stream: {} bytes, Base64 preview]\n{}",
+            body_buf.len(),
+            STANDARD.encode(&body_buf[..body_buf.len().min(65536)])
+        )
+    } else {
+        String::from_utf8_lossy(&body_buf).into_owned()
+    };
+
+    Ok(json!({
+        "status": status,
+        "headers": headers,
+        "bodyText": body_text,
+        "bodyBytes": body_buf.len(),
+        "isBinary": is_binary,
+        "elapsedMs": elapsed_ms,
+        "streamed": true,
+        "sseEvents": event_count,
+    }))
+}

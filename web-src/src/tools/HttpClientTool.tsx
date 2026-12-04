@@ -185,13 +185,33 @@ export default function HttpClientTool({
       .catch(() => {});
   }, [saved.reqTab, saved.exportFmt, saved.method, saved.url, saved.headers, saved.authKind, authToken, saved.authUser, authPass, saved.apiKeyName, saved.bodyKind, saved.body]);
 
-  const sendNow = async () => {
+  useEffect(() => {
+    const off = bridge.onPush((msg) => {
+      if (msg.op === "http-stream-chunk" && msg.tabId === tabId) {
+        const line = `[${String(msg.event || "message")}] ${String(msg.data || "")}`;
+        setResp((prev) => ({
+          status: prev?.status ?? 200,
+          headers: prev?.headers ?? [],
+          bodyText: prev?.bodyText ? `${prev.bodyText}\n${line}` : line,
+          bodyBytes: (prev?.bodyBytes ?? 0) + line.length,
+          isBinary: false,
+          elapsedMs: prev?.elapsedMs ?? 0,
+        }));
+      }
+    });
+    return off;
+  }, [tabId]);
+
+  const sendNow = async (stream = false) => {
     setErr(null);
     setNeedsConsentHint(false);
     setSending(true);
+    if (stream) {
+      setResp(null);
+    }
     try {
       const payload = buildPayload();
-      const r = await bridge.rpc<RespData>("http.send", payload);
+      const r = await bridge.rpc<RespData>(stream ? "http.sendStream" : "http.send", payload, stream ? 30000 : 15000);
       setResp(r);
     } catch (e) {
       const msg = (e as Error).message;
@@ -266,18 +286,32 @@ export default function HttpClientTool({
           onKeyDown={(e) => { if (e.key === "Enter") sendNow(); }}
           placeholder="https://api.example.com/v1/resource"
         />
-        <button type="button" className="ts-btn primary" disabled={sending} onClick={sendNow}>
+        <button type="button" className="ts-btn primary" disabled={sending} onClick={() => sendNow(false)}>
           {sending ? tx(locale, "Sending...", "发送中...") : tx(locale, "Send", "发送")}
+        </button>
+        <button type="button" className="ts-btn" disabled={sending} onClick={() => sendNow(true)} title={tx(locale, "Stream Server-Sent Events (SSE) / chunked response", "流式发送请求并实时接收 SSE 事件")}>
+          {tx(locale, "SSE", "流式 (SSE)")}
         </button>
       </div>
 
       {needsConsentHint && (
-        <div className="ts-ok" style={{ borderColor: "var(--ts-warning)", color: "var(--ts-warning)" }}>
-          {tx(
-            locale,
-            "First request to a new host requires interactive approval via optional `net:ask`: press Meta+Shift+H (macOS) / Alt+Shift+H, or run 'Toolset: Send Active HTTP Request' from the Command Palette / Status Bar.",
-            "首次访问新域名需通过可选权限 `net:ask` 弹窗授权：请按 Meta+Shift+H (Mac) / Alt+Shift+H，或在命令面板/状态栏点击「发送当前 HTTP 请求」完成一次性或永久授权。",
-          )}
+        <div className="ts-ok ts-row" style={{ borderColor: "var(--ts-warning)", color: "var(--ts-warning)", justifyContent: "space-between" }}>
+          <span>
+            {tx(
+              locale,
+              "First request to a new host requires interactive approval via optional `net:ask`: press Meta+Shift+H (macOS) / Alt+Shift+H, or run 'Toolset: Send Active HTTP Request' from the Command Palette / Status Bar.",
+              "首次访问新域名需通过可选权限 `net:ask` 弹窗授权：请按 Meta+Shift+H (Mac) / Alt+Shift+H，或在命令面板/状态栏点击「发送当前 HTTP 请求」完成一次性或永久授权。",
+            )}
+          </span>
+          <button
+            type="button"
+            className="ts-btn sm"
+            onClick={() => {
+              bridge.rpc("ui.openPermissions", {}).catch(() => {});
+            }}
+          >
+            {tx(locale, "Manage Permissions", "权限设置")}
+          </button>
         </div>
       )}
 

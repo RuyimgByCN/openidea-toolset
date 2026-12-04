@@ -49,6 +49,26 @@ export default function ColorTool({ locale, initialInput, onConsumeInitial }: To
     <div className="ts-tool">
       <div className="ts-tool-head">
         <span className="ts-tool-title">{tx(locale, "Color & Contrast", "颜色转换与对比度")}</span>
+        <div className="ts-row">
+          <button
+            type="button"
+            className="ts-btn sm"
+            onClick={() => {
+              bridge.rpc("color.highlightEditor", { color: res?.color.hex }).catch(() => {});
+            }}
+          >
+            {tx(locale, "Highlight in Editor", "在编辑器标记色块")}
+          </button>
+          <button
+            type="button"
+            className="ts-btn sm"
+            onClick={() => {
+              bridge.rpc("color.highlightEditor", { clear: true }).catch(() => {});
+            }}
+          >
+            {tx(locale, "Clear", "清除")}
+          </button>
+        </div>
       </div>
 
       <div className="ts-row">

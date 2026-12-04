@@ -884,3 +884,99 @@ fn split_top_level_commas(s: &str) -> Vec<&str> {
     items.push(&s[start..]);
     items
 }
+
+pub fn database_table_to_ddl(table_name: &str, schema: &openidea_plugin::DatabaseTableSchema) -> String {
+    let mut lines = vec![format!("CREATE TABLE `{table_name}` (")];
+    let mut pks = Vec::new();
+    for (i, col) in schema.columns.iter().enumerate() {
+        let mut line = format!("  `{}` {}", col.name, col.data_type);
+        if !col.nullable {
+            line.push_str(" NOT NULL");
+        }
+        if let Some(def) = col.default_value.as_deref().filter(|d| !d.trim().is_empty()) {
+            line.push_str(&format!(" DEFAULT {def}"));
+        }
+        if let Some(comment) = col.comment.as_deref().filter(|c| !c.trim().is_empty()) {
+            line.push_str(&format!(" COMMENT '{}'", comment.replace('\'', "''")));
+        }
+        if col.primary_key {
+            pks.push(format!("`{}`", col.name));
+        }
+        let has_more = i + 1 < schema.columns.len() || !pks.is_empty();
+        if has_more {
+            line.push(',');
+        }
+        lines.push(line);
+    }
+    if !pks.is_empty() {
+        lines.push(format!("  PRIMARY KEY ({})", pks.join(", ")));
+    }
+    lines.push(");".to_owned());
+    lines.join("\n")
+}
+
+pub fn database_table_to_sample_json(schema: &openidea_plugin::DatabaseTableSchema) -> String {
+    let mut map = Map::new();
+    for col in &schema.columns {
+        map.insert(
+            col.name.clone(),
+            sample_json_value(&col.data_type, &col.name.to_ascii_lowercase()),
+        );
+    }
+    serde_json::to_string_pretty(&Value::Object(map)).unwrap_or_else(|_| "{}".into())
+}
+
+pub fn database_table_to_mock_preset(table_name: &str, schema: &openidea_plugin::DatabaseTableSchema) -> Value {
+    let fields: Vec<Value> = schema
+        .columns
+        .iter()
+        .map(|col| {
+            let lname = col.name.to_ascii_lowercase();
+            let base = base_sql_type(&col.data_type);
+            let (kind, options) = if col.primary_key
+                && matches!(base.as_str(), "BIGINT" | "INT8" | "INT" | "INTEGER" | "BIGSERIAL" | "SERIAL")
+            {
+                ("sequence", "1")
+            } else if lname.contains("uuid") || base == "UUID" {
+                ("uuid", "")
+            } else if lname.contains("email") {
+                ("email", "")
+            } else if lname.contains("phone") || lname.contains("mobile") {
+                ("phone", "")
+            } else if lname.contains("city") {
+                ("city", "")
+            } else if lname.contains("company") || lname.contains("org") {
+                ("company", "")
+            } else if lname.ends_with("_ip") || lname == "ip" || lname.contains("ip_addr") {
+                ("ipv4", "")
+            } else if lname.contains("url") || lname.contains("avatar") || lname.contains("website") {
+                ("url", "")
+            } else if lname.contains("name") || lname.contains("author") {
+                ("name", "")
+            } else if col.data_type.eq_ignore_ascii_case("tinyint(1)")
+                || matches!(base.as_str(), "BOOL" | "BOOLEAN" | "BIT")
+            {
+                ("bool", "")
+            } else if matches!(base.as_str(), "DATE") {
+                ("date", "")
+            } else if matches!(base.as_str(), "DATETIME" | "TIMESTAMP" | "TIMESTAMPTZ") {
+                ("datetime", "")
+            } else if matches!(base.as_str(), "DECIMAL" | "NUMERIC" | "FLOAT" | "DOUBLE" | "REAL") {
+                ("float", "10..999")
+            } else if matches!(base.as_str(), "BIGINT" | "INT8" | "INT" | "INTEGER" | "SMALLINT" | "MEDIUMINT" | "TINYINT") {
+                ("int", "1..1000")
+            } else {
+                ("lorem", "3")
+            };
+            serde_json::json!({
+                "name": col.name,
+                "type": kind,
+                "options": options,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "tableName": table_name,
+        "fields": fields,
+    })
+}

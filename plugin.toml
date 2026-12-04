@@ -1,21 +1,41 @@
 id = "ruyimg.toolset"
 name = "Toolset"
-version = "0.6.3"
+version = "0.7.0"
 description = "All-in-one developer toolset aligned with IntelliJ Toolset (55 tools): 27-category searchable command cheatsheets (270+ commands), Blockchain HD wallet + EVM ABI & live JSON-RPC API Explorer (net:ask), Stack Trace & NDJSON Log Analyzer, Glob & .gitignore Tester, .env/Properties/YAML Config Diff, Protobuf/gRPC Wire Decoder, SVG Optimizer & JSX Studio, Drag & Drop Image/QR converter, Regex Regulex railroad diagram, XPath & CSS Selector tester, JSON Repair/Flatten/Diff/Tree, Batch Template Expander, Symbol/Emoji & Unicode Inspector, CSS & Unit Converter, Hex Viewer, UA & HTTP Security Headers, SemVer, WebSocket, TOTP, X.509, Barcodes, Mock Data, CSV/Table, SQL, Markdown, crypto, IDs, Cron, FIGlet, HTTP/cURL, Hosts, notes, and Pomodoro."
 authors = ["ruyimg"]
 homepage = "https://github.com/RuyimgByCN/openidea-toolset"
 license = "Apache-2.0"
+description-file = "DESCRIPTION.md"
+change-notes-file = "CHANGELOG.md"
 change-notes = "0.6.3 — Escape Java .properties keys and values per java.util.Properties specification (preserving backslashes, trailing \\, control characters, leading spaces, and separator characters) and parse continuations/escapes in a single pass across both Config Diff Format Convert and Format Converter. 0.6.2 — Preserve YAML scalar types (quoted strings such as \"00123\" and \"false\") and mapping sequences in Config Diff Format Convert while rejecting unsupported YAML cleanly before Apply to Editor; evaluate XPath positional predicates ([1], [last()]) independently per parent/context node instead of across pooled siblings. 0.6.1 — Keep SQL literal prefixes (X'/B'/N'/E'/R'/Q', U&'...', and charset introducers like _utf8mb4'...') attached as single tokens in SQL format/minify; strip URL userinfo passwords when persisting HTTP Client, WebSocket Client, Blockchain RPC URL, active request, and generic tool state while keeping full credentials in memory. 0.6.0 — IDEA Toolset 2026.4.1 parity expansion (50 -> 55 tools + 4 major upgrades): (1) Unified Developer Cheatsheets expanded to 27 bilingual categories (270 commands) with global cross-category search & filter dropdown; (2) Blockchain tab upgraded with Offline EVM ABI selector/calldata encoder & Live JSON-RPC API Explorer (net:ask); (3) Image Converter & QR Code upgraded with SVG/Drag-and-Drop/Zoomable Scroll Preview & safe SVG rendering; (4) 5 new tools: Stack Trace & NDJSON Log Analyzer, Glob & .gitignore Tester, .env/Properties/YAML Config Diff (memory-only & masked), Schema-less Protobuf/gRPC Wire Decoder, and SVG Optimizer & React JSX Studio. 0.5.0 — Expand IDEA Toolset parity from 43 to 50 tools + 3 signature upgrades: Regulex-style Regex Railroad Diagram SVG & EN/ZH explainer; JSON Tree inline count hints, Expand/Collapse All, search filter & copy-JSONPath; 6 new String/Line ops; 7 new tools (Symbols/Emojis, Unit Converter, XPath/CSS, Hex Viewer, Template Expander, UA/HTTP Headers, SemVer). 0.4.2 — Preserve string literals, escapes, dollar quotes, and line-comment newlines in lexical SQL & CSS minifiers/formatters; keep secrets strictly in memory with upgrade scrubbing."
 categories = ["tools"]
 icon = "icons/toolset.svg"
 icon-dark = "icons/toolset_dark.svg"
-engines.openidea = "^1.14"
+engines.openidea = "^1.21"
 wasm = "dist/plugin.wasm"
-activation = ["on-view:toolset", "on-command:*", "on-event:websocket-ready"]
+activation = [
+  "on-view:toolset",
+  "on-command:*",
+  "on-event:websocket-ready",
+  "on-event:settings-changed",
+  "on-event:watched-files-changed",
+  "on-event:project-closed",
+]
 
 [capabilities]
 required = ["editor.read", "editor.write", "clipboard", "storage", "events"]
-optional = ["clipboard.read", "net:ask"]
+optional = ["project.read", "clipboard.read", "net:ask", "database.schema"]
+
+[capabilities.reasons]
+"editor.read" = "Read the active editor selection or text to transform, highlight regex/color matches, or import into tools"
+"editor.write" = "Apply string, case, codec, JSON, quote, and custom regex transforms back to the active editor"
+"clipboard" = "Copy formatted JSON, generated code, hashes, hosts files, and Pomodoro/tool results to the clipboard"
+"storage" = "Persist workspace tabs, favorites, recent tools, notes, regex rules, hosts profiles, and Pomodoro state"
+"events" = "React to WebSocket streams, watched file updates, settings changes, and project close cleanup"
+"project.read" = "Render regex/color editor highlights, open files as plain text, and watch hosts/config files"
+"clipboard.read" = "Read clipboard text or images for Format Clipboard JSON and Decode Clipboard QR Code"
+"net:ask" = "Send requests in the HTTP Client (including SSE streaming), WebSocket Client, and Blockchain JSON-RPC Explorer"
+"database.schema" = "Inspect Database Explorer tables to generate Java/TS/Go/Rust entities, SQL DDL, and Mock Data"
 
 [[contributes.views]]
 id = "toolset"
@@ -26,13 +46,34 @@ secondary = true
 web = "web/index.html"
 header = "none"
 
+[[contributes.overlays]]
+id = "pomodoro-timer"
+web = "web/pomodoro.html"
+width = 236
+height = 108
+anchor = "bottom-right"
+interactive = true
+when = "plugin.ruyimg.toolset.pomodoroOverlayVisible"
+
+[[contributes.dialogs]]
+id = "toolset-modal"
+title = "Toolset Workbench"
+web = "web/index.html"
+width = 880
+height = 620
+
+[[contributes.runAnything]]
+prefix = "ts"
+title = "Jump to Toolset tools, hash/encode inline, or control Pomodoro"
+
 [[contributes.searchCategories]]
 id = "tools"
 title = "Toolset"
 
 [[contributes.statusBar]]
 id = "toolset"
-text = "Toolset"
+icon = "icons/toolset.svg"
+iconDark = "icons/toolset_dark.svg"
 tooltip = "Toolset — Developer Utilities"
 command = "open"
 align = "right"
@@ -314,11 +355,65 @@ title = "Toolset: Decode Base58"
 category = "Toolset › Codec"
 when = "editorFocus"
 
+[[contributes.commands]]
+id = "generate-pojo-from-table"
+title = "Toolset: Generate POJO / Struct from Table"
+category = "Toolset › Database"
+
+[[contributes.commands]]
+id = "generate-mock-from-table"
+title = "Toolset: Generate Mock Data from Table"
+category = "Toolset › Database"
+
+[[contributes.commands]]
+id = "open-as-text"
+title = "Toolset: Open File as Plain Text"
+category = "Toolset"
+when = "editorFocus"
+
+[[contributes.commands]]
+id = "open-toolset-dialog"
+title = "Toolset: Open Standalone Window"
+category = "Toolset"
+
+[[contributes.commands]]
+id = "toggle-pomodoro-overlay"
+title = "Toolset: Toggle Floating Pomodoro Timer"
+category = "Toolset"
+
+[[contributes.commands]]
+id = "hide-pomodoro-overlay"
+title = "Toolset: Hide Floating Pomodoro Timer"
+category = "Toolset"
+when = "plugin.ruyimg.toolset.pomodoroOverlayVisible"
+
+[[contributes.commands]]
+id = "open-settings"
+title = "Toolset: Open Settings"
+category = "Toolset"
+
+[[contributes.commands]]
+id = "open-permissions"
+title = "Toolset: Manage Permissions"
+category = "Toolset"
+
 # --- Menus ---
 
 [[contributes.menus]]
 menu = "tools"
 command = "open"
+
+[[contributes.menus]]
+menu = "tools"
+command = "open-toolset-dialog"
+
+[[contributes.menus]]
+menu = "tools"
+command = "toggle-pomodoro-overlay"
+
+[[contributes.menus]]
+menu = "tools"
+command = "open-settings"
 
 [[contributes.menus]]
 menu = "tools"
@@ -471,6 +566,22 @@ menu = "editor.context"
 command = "base58-decode"
 submenu = "Toolset"
 
+[[contributes.menus]]
+menu = "database.table.context"
+command = "generate-pojo-from-table"
+submenu = "Toolset"
+when = "databaseObjectKind == table"
+
+[[contributes.menus]]
+menu = "database.table.context"
+command = "generate-mock-from-table"
+submenu = "Toolset"
+when = "databaseObjectKind == table"
+
+[[contributes.menus]]
+menu = "openIn"
+command = "open-as-text"
+
 # --- Keymaps ---
 
 [[contributes.keymaps]]
@@ -492,3 +603,9 @@ mac = "Meta+Shift+H"
 command = "ws-connect"
 key = "Alt+Shift+W"
 mac = "Meta+Shift+W"
+
+[[contributes.keymaps]]
+command = "hide-pomodoro-overlay"
+key = "Escape"
+mac = "Escape"
+when = "plugin.ruyimg.toolset.pomodoroOverlayVisible"

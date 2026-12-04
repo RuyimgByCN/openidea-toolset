@@ -71,7 +71,7 @@ function makeId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
-export default function MockDataTool({ tabId, locale }: ToolProps) {
+export default function MockDataTool({ tabId, locale, initialInput, onConsumeInitial }: ToolProps) {
   const [saved, setSaved] = useToolState(`mock-${tabId}`, {
     fields: PRESETS.users.fields.map((f, i) => ({ ...f, id: `f-${i}` })) as FieldDef[],
     count: 10,
@@ -82,6 +82,28 @@ export default function MockDataTool({ tabId, locale }: ToolProps) {
   const [output, setOutput] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialInput == null) return;
+    try {
+      const parsed = JSON.parse(initialInput) as { tableName?: string; fields?: Array<{ name: string; type: string; options?: string }> };
+      if (parsed && Array.isArray(parsed.fields) && parsed.fields.length > 0) {
+        setSaved((p) => ({
+          ...p,
+          tableName: parsed.tableName || p.tableName,
+          fields: parsed.fields!.map((f, idx) => ({
+            id: `db-${Date.now()}-${idx}`,
+            name: f.name,
+            type: f.type,
+            options: f.options ?? "",
+          })),
+        }));
+      }
+    } catch {
+      // ignore non-preset initial text
+    }
+    onConsumeInitial?.();
+  }, [initialInput]);
 
   const generate = async (cfg = saved) => {
     setErr(null);

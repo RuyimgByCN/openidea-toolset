@@ -48,6 +48,7 @@ export function AppShell() {
   const [httpPush, setHttpPush] = useState<HttpPushResponse | null>(null);
   const [wsPush, setWsPush] = useState<WsPushEvent | null>(null);
   const [pomodoro, setPomodoro] = useState<PomodoroState>(DEFAULT_POMODORO);
+  const [hostViewId, setHostViewId] = useState<string>("toolset");
 
   const [isNarrow, setIsNarrow] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth < NARROW_BREAKPOINT : false,
@@ -211,6 +212,7 @@ export function AppShell() {
     if (!readyRef.current) {
       readyRef.current = true;
       bridge.requestInit().then((init) => {
+        if (init.view) setHostViewId(init.view);
         const initLocale = init.locale || "en";
         setLocale(initLocale);
         setIdeLocale(init.ideLocale || initLocale);
@@ -539,6 +541,30 @@ export function AppShell() {
             {String(pomodoro.remainingSeconds % 60).padStart(2, "0")}
           </button>
         )}
+
+        {hostViewId !== "toolset-modal" && (
+          <button
+            type="button"
+            className="ts-icon-btn"
+            onClick={() => {
+              bridge.rpc("ui.openDialog", {}).catch(() => {});
+            }}
+            title={tx(locale, "Open Standalone Window", "独立大窗打开")}
+          >
+            ↗
+          </button>
+        )}
+
+        <button
+          type="button"
+          className="ts-icon-btn"
+          onClick={() => {
+            bridge.rpc("ui.openSettings", {}).catch(() => {});
+          }}
+          title={tx(locale, "Open Settings", "打开设置")}
+        >
+          ⚙
+        </button>
 
         <label
           className="ts-lang-wrap"

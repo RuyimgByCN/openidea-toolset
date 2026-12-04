@@ -10,6 +10,7 @@ export interface SettingsSnapshot {
   pomodoroBreakMinutes: number;
   pomodoroLongBreakMinutes: number;
   restoreLastTabs: boolean;
+  enableEditorHighlights?: boolean;
 }
 
 export interface WorkspaceTab {
@@ -83,6 +84,7 @@ export interface PendingOpen {
 
 export interface InitPayload {
   op: "init";
+  view?: string;
   locale: string;
   ideLocale?: string;
   languagePref?: LanguagePref | string;
@@ -95,6 +97,7 @@ export interface InitPayload {
   regexHistory?: RegexHistoryEntry[];
   hostsProfiles?: HostProfile[];
   pomodoro: PomodoroState;
+  pomodoroOverlayVisible?: boolean;
   pending: PendingOpen | null;
 }
 
@@ -146,6 +149,7 @@ export const DEFAULT_SETTINGS: SettingsSnapshot = {
   pomodoroBreakMinutes: 5,
   pomodoroLongBreakMinutes: 15,
   restoreLastTabs: true,
+  enableEditorHighlights: true,
 };
 
 export const DEFAULT_POMODORO: PomodoroState = {
