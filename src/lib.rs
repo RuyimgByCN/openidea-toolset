@@ -218,6 +218,34 @@ fn refresh_status_menu() {
     ));
 
     let _ = host::set_status_item_menu(STATUS_ID, &item, &menu);
+    let badge = if pomo.running {
+        let mins = ((pomo.remaining_seconds.saturating_add(59)) / 60).clamp(1, 99);
+        Some(format!("{mins}m"))
+    } else {
+        None
+    };
+    let _ = host::set_view_badge(VIEW, badge.as_deref());
+}
+
+const POMODORO_TIMER_ID: &str = "pomodoro-tick";
+
+fn sync_pomodoro_schedule(pomo: &storage::PomodoroState) {
+    if pomo.running {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let rem = pomo
+            .end_epoch_ms
+            .map_or(pomo.remaining_seconds, |end| ((end - now_ms).max(0) / 1000) as u32);
+        let delay_ms = if rem == 0 {
+            250
+        } else if rem <= 60 {
+            1_000
+        } else {
+            15_000
+        };
+        let _ = host::schedule(POMODORO_TIMER_ID, delay_ms);
+    } else {
+        host::cancel_schedule(POMODORO_TIMER_ID);
+    }
 }
 
 fn broadcast_all_views(msg: &str) {
@@ -270,9 +298,68 @@ fn toggle_or_reset_pomodoro(reset: bool) -> Result<storage::PomodoroState, Error
         p
     };
     storage::save_json(storage::KEY_POMODORO, &pomo)?;
+    sync_pomodoro_schedule(&pomo);
     refresh_status_menu();
     broadcast_all_views(&json!({ "op": "pomodoro-sync", "locale": effective_locale(), "pomodoro": pomo }).to_string());
     Ok(pomo)
+}
+
+fn handle_pomodoro_timer_tick() {
+    let mut pomo = storage::load_pomodoro();
+    if !pomo.running {
+        host::cancel_schedule(POMODORO_TIMER_ID);
+        return;
+    }
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let rem = pomo
+        .end_epoch_ms
+        .map_or_else(|| pomo.remaining_seconds.saturating_sub(1), |end| ((end - now_ms).max(0) / 1000) as u32);
+    if rem == 0 {
+        let zh = catalog::is_zh(&effective_locale());
+        let next_cycles = if pomo.phase == "focus" {
+            pomo.completed_cycles.saturating_add(1)
+        } else {
+            pomo.completed_cycles
+        };
+        let next_phase = if pomo.phase == "focus" {
+            if next_cycles % 4 == 0 { "longBreak" } else { "shortBreak" }
+        } else {
+            "focus"
+        };
+        let cfg = read_settings();
+        let mins = match next_phase {
+            "focus" => cfg.pomodoro_focus_minutes,
+            "longBreak" => cfg.pomodoro_long_break_minutes,
+            _ => cfg.pomodoro_break_minutes,
+        };
+        let finished_focus = pomo.phase == "focus";
+        pomo = storage::PomodoroState {
+            phase: next_phase.into(),
+            running: false,
+            remaining_seconds: mins * 60,
+            completed_cycles: next_cycles,
+            end_epoch_ms: None,
+        };
+        let _ = storage::save_json(storage::KEY_POMODORO, &pomo);
+        host::cancel_schedule(POMODORO_TIMER_ID);
+        host::notify(
+            NotificationLevel::Info,
+            if zh { "Toolset 番茄钟" } else { "Toolset Pomodoro" },
+            if finished_focus {
+                if zh { "专注周期完成！休息一下吧。" } else { "Focus session complete! Time for a break." }
+            } else if zh {
+                "休息结束，准备开始下一轮专注！"
+            } else {
+                "Break finished! Ready to focus again."
+            },
+        );
+    } else {
+        pomo.remaining_seconds = rem;
+        let _ = storage::save_json(storage::KEY_POMODORO, &pomo);
+        sync_pomodoro_schedule(&pomo);
+    }
+    refresh_status_menu();
+    broadcast_all_views(&json!({ "op": "pomodoro-sync", "locale": effective_locale(), "pomodoro": pomo }).to_string());
 }
 
 fn clear_all_highlights(plugin: &mut Toolset) {
@@ -290,6 +377,10 @@ impl Plugin for Toolset {
         let _ = host::subscribe(EventKind::ProjectClosed);
         let _ = host::set_context(CTX_POMODORO_OVERLAY, self.pomodoro_overlay_visible);
         refresh_status_menu();
+        let pomo = storage::load_pomodoro();
+        if pomo.running {
+            sync_pomodoro_schedule(&pomo);
+        }
         Ok(())
     }
 
@@ -358,10 +449,14 @@ impl Plugin for Toolset {
                     let _ = host::post_view_message(VIEW, &msg);
                     let _ = host::post_view_message(VIEW_MODAL_DIALOG, &msg);
                 }
+                Event::Timer(id) if id == POMODORO_TIMER_ID => {
+                    handle_pomodoro_timer_tick();
+                }
                 Event::ProjectClosed(_) => {
                     self.ws_conns.clear();
                     self.active_http = None;
                     self.active_ws = None;
+                    host::cancel_schedule(POMODORO_TIMER_ID);
                     set_pomodoro_overlay_visible(self, false);
                     clear_all_highlights(self);
                 }
@@ -1958,6 +2053,7 @@ pub fn handle_rpc(plugin: &mut Toolset, method: &str, params: &Value, ctx: &Invo
             let pomo: storage::PomodoroState = serde_json::from_value(params.clone())
                 .map_err(|e| Error::Invalid(format!("Invalid pomodoro state: {e}")))?;
             storage::save_json(storage::KEY_POMODORO, &pomo)?;
+            sync_pomodoro_schedule(&pomo);
             refresh_status_menu();
             let _ = host::post_view_message(
                 VIEW_POMODORO_OVERLAY,
@@ -3310,5 +3406,15 @@ mod tests {
         let cleared = host.styled_decorations();
         assert!(!cleared.contains_key(&(DEC_SET_REGEX.into(), "/proj/src/theme.ts".into())));
         assert!(!cleared.contains_key(&(DEC_SET_COLOR.into(), "/proj/src/theme.ts".into())));
+
+        // 5. Background Pomodoro scheduling & completion timer event + view badge
+        plugin.run_command("pomodoro-toggle", &host.invocation(), None).unwrap();
+        assert_eq!(host.view_badges().get(VIEW).map(String::as_str), Some("25m"));
+        let mut expired = storage::load_pomodoro();
+        expired.end_epoch_ms = Some(chrono::Utc::now().timestamp_millis() - 1000);
+        storage::save_json(storage::KEY_POMODORO, &expired).unwrap();
+        plugin.handle_events(&[Event::Timer(POMODORO_TIMER_ID.into())], &host.invocation());
+        assert!(!storage::load_pomodoro().running);
+        assert!(host.view_badges().get(VIEW).is_none());
     }
 }

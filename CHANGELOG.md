@@ -1,3 +1,7 @@
+## 0.7.1 (OpenIDEA v0.1.58 / API 1.21)
+- Build against OpenIDEA `v0.1.58` (`engines.openidea = "^1.21"`).
+- Add background Pomodoro timer scheduling (`host::schedule("pomodoro-tick")` / `Event::Timer`) so status bar countdowns, stripe view badges (`host::set_view_badge`), and completion notifications continue updating even when the Toolset panel is closed.
+
 ## 0.7.0 (API 1.21)
 - Upgrade to OpenIDEA Plugin API `^1.21` (`rev = 9ad7f91`) with `[capabilities.reasons]`, `description-file`, and `change-notes-file`.
 - Add `[[contributes.runAnything]]` (`ts` prefix) for instant tool launch, inline UUID/timestamp/Base64/hash generation, and Pomodoro control.
