@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { copyToClipboard, openHostFile, saveHostFile } from "../bridge";
 import { ToolActionBar } from "../components/ToolActionBar";
+import { useOpenIdeaFileDrop } from "../hooks/useOpenIdeaFileDrop";
 import { useToolState } from "../hooks/useToolState";
 import { tx } from "../i18n";
 import type { ToolProps } from "../types";
@@ -20,6 +21,17 @@ export default function HexViewerTool({ tabId, locale, initialInput, onConsumeIn
   const [page, setPage] = useState(0);
   const [status, setStatus] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const hostDragActive = useOpenIdeaFileDrop((files) => {
+    const f = files[0];
+    if (!f) return;
+    const sliced = f.data.byteLength > MAX_HEX_FILE_BYTES ? f.data.subarray(0, MAX_HEX_FILE_BYTES) : f.data;
+    setFileData({ name: f.name, bytes: sliced });
+    setPage(0);
+    setSelectedOffset(0);
+    if (f.data.byteLength > MAX_HEX_FILE_BYTES) {
+      setStatus(tx(locale, `Truncated to first 256 KiB of ${f.name}`, `已截取文件前 256 KiB 预览`));
+    }
+  });
 
   useEffect(() => {
     if (initialInput != null) {
@@ -136,16 +148,23 @@ export default function HexViewerTool({ tabId, locale, initialInput, onConsumeIn
       {!fileData ? (
         <textarea
           className="ts-textarea mono"
+          style={hostDragActive ? { borderColor: "var(--ts-accent)", boxShadow: "0 0 0 1px var(--ts-accent)" } : undefined}
           rows={3}
           value={saved.input}
           onChange={(e) => {
             setSaved((p) => ({ ...p, input: e.target.value }));
             setPage(0);
           }}
-          placeholder={tx(locale, "Enter UTF-8 text, Hex bytes, or Base64...", "输入 UTF-8 文本、Hex 字节或 Base64...")}
+          placeholder={tx(locale, "Enter UTF-8 text, Hex bytes, or Base64 (or drop any file)...", "输入 UTF-8 文本、Hex 字节或 Base64（也可拖入任意文件）...")}
         />
       ) : (
-        <div className="ts-box ts-row" style={{ justifyContent: "space-between" }}>
+        <div
+          className="ts-box ts-row"
+          style={{
+            justifyContent: "space-between",
+            ...(hostDragActive ? { borderColor: "var(--ts-accent)", boxShadow: "0 0 0 1px var(--ts-accent)" } : {}),
+          }}
+        >
           <span className="ts-mono">
             {tx(locale, "File (in-memory)", "本地文件（仅内存）")}: <strong>{fileData.name}</strong> ({fileData.bytes.length} B)
           </span>

@@ -1,20 +1,21 @@
 id = "ruyimg.toolset"
 name = "Toolset"
-version = "0.7.1"
+version = "0.7.2"
 description = "All-in-one developer toolset aligned with IntelliJ Toolset (55 tools): 27-category searchable command cheatsheets (270+ commands), Blockchain HD wallet + EVM ABI & live JSON-RPC API Explorer (net:ask), Stack Trace & NDJSON Log Analyzer, Glob & .gitignore Tester, .env/Properties/YAML Config Diff, Protobuf/gRPC Wire Decoder, SVG Optimizer & JSX Studio, Drag & Drop Image/QR converter, Regex Regulex railroad diagram, XPath & CSS Selector tester, JSON Repair/Flatten/Diff/Tree, Batch Template Expander, Symbol/Emoji & Unicode Inspector, CSS & Unit Converter, Hex Viewer, UA & HTTP Security Headers, SemVer, WebSocket, TOTP, X.509, Barcodes, Mock Data, CSV/Table, SQL, Markdown, crypto, IDs, Cron, FIGlet, HTTP/cURL, Hosts, notes, and Pomodoro."
 authors = ["ruyimg"]
 homepage = "https://github.com/RuyimgByCN/openidea-toolset"
 license = "Apache-2.0"
 description-file = "DESCRIPTION.md"
 change-notes-file = "CHANGELOG.md"
-change-notes = "0.7.1 — Built for OpenIDEA v0.1.58 (API 1.21): adds background Pomodoro self-wake scheduling (`host::schedule` / `Event::Timer`) with end-of-cycle IDE notifications even when the panel is closed, plus live minute stripe badge (`host::set_view_badge`)."
+change-notes = "0.7.2 — OpenIDEA v0.1.60 (API 1.23): adds `toolset-tab` WebTab (`open-in-tab`) with isolated sidebar/tab state, native `onFileDrop` / `onFileDragState` across file tools (with binary/size/SVG guards), `pick_at` with `host::pick` fallback, `hidden = true` on contextual command, and `#9865` control theme tokens."
 categories = ["tools"]
 icon = "icons/toolset.svg"
 icon-dark = "icons/toolset_dark.svg"
-engines.openidea = "^1.21"
+engines.openidea = "^1.23"
 wasm = "dist/plugin.wasm"
 activation = [
   "on-view:toolset",
+  "on-view:toolset-tab",
   "on-command:*",
   "on-event:websocket-ready",
   "on-event:settings-changed",
@@ -62,6 +63,15 @@ web = "web/index.html"
 width = 880
 height = 620
 
+[[contributes.webTabs]]
+id = "toolset-tab"
+title = "Toolset"
+icon = "icons/toolset.svg"
+iconDark = "icons/toolset_dark.svg"
+web = "web/index.html"
+keepAlive = true
+restorable = true
+
 [[contributes.runAnything]]
 prefix = "ts"
 title = "Jump to Toolset tools, hash/encode inline, or control Pomodoro"
@@ -88,6 +98,11 @@ schema = "settings.schema.json"
 [[contributes.commands]]
 id = "open"
 title = "Toolset: Open Panel"
+category = "Toolset"
+
+[[contributes.commands]]
+id = "open-in-tab"
+title = "Toolset: Open Tool in Editor Tab"
 category = "Toolset"
 
 [[contributes.commands]]
@@ -385,6 +400,7 @@ category = "Toolset"
 id = "hide-pomodoro-overlay"
 title = "Toolset: Hide Floating Pomodoro Timer"
 category = "Toolset"
+hidden = true
 when = "plugin.ruyimg.toolset.pomodoroOverlayVisible"
 
 [[contributes.commands]]
@@ -402,6 +418,10 @@ category = "Toolset"
 [[contributes.menus]]
 menu = "tools"
 command = "open"
+
+[[contributes.menus]]
+menu = "tools"
+command = "open-in-tab"
 
 [[contributes.menus]]
 menu = "tools"

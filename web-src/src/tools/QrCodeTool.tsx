@@ -3,6 +3,7 @@ import QRCode from "qrcode";
 import { useEffect, useRef, useState } from "react";
 import { copyToClipboard, openHostFile, readClipboard, saveHostFile } from "../bridge";
 import { ToolActionBar } from "../components/ToolActionBar";
+import { useOpenIdeaFileDrop } from "../hooks/useOpenIdeaFileDrop";
 import { useToolState } from "../hooks/useToolState";
 import { tx } from "../i18n";
 import type { ToolProps } from "../types";
@@ -19,6 +20,10 @@ export default function QrCodeTool({ locale, initialInput, initialImageBase64, o
   const [status, setStatus] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const hostDragActive = useOpenIdeaFileDrop((files) => {
+    const f = files[0];
+    if (f) void decodeFileBytes(f.name, f.data);
+  });
 
   useEffect(() => {
     if (initialInput != null) {
@@ -172,7 +177,7 @@ export default function QrCodeTool({ locale, initialInput, initialImageBase64, o
       />
 
       <div
-        className={`ts-dropzone ${dragOver ? "active" : ""}`}
+        className={`ts-dropzone ${dragOver || hostDragActive ? "active" : ""}`}
         onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
         onDragLeave={() => setDragOver(false)}
         onDrop={async (e) => {

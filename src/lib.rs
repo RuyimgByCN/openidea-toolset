@@ -19,7 +19,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use openidea_plugin::search::{SearchItem, SearchPage, SearchProvider, SearchTarget};
 use openidea_plugin::text::{offset, position};
-use openidea_plugin::views::{Body, View, ViewEvent, Viewport, Views};
+use openidea_plugin::views::{Body, TabPlacement, View, ViewEvent, Viewport, Views, WebTab};
 use openidea_plugin::{
     Context, DatabaseTableRef, DecorationColors, Error, Event, EventKind, FileDialog, FileFilter, Invocation,
     NotificationLevel, PickItem, Plugin, Range, RunAnything, RunAnythingItem, StatusItem, StatusMenuEntry,
@@ -27,9 +27,10 @@ use openidea_plugin::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 pub const VIEW: &str = "toolset";
+pub const VIEW_WEB_TAB: &str = "toolset-tab";
 pub const VIEW_POMODORO_OVERLAY: &str = "pomodoro-timer";
 pub const VIEW_MODAL_DIALOG: &str = "toolset-modal";
 pub const STATUS_ID: &str = "toolset";
@@ -49,11 +50,13 @@ pub struct PendingOpen {
 #[derive(Default)]
 pub struct Toolset {
     pub pending_open: Option<PendingOpen>,
+    pub pending_web_tab_open: HashMap<String, PendingOpen>,
     pub ws_conns: HashMap<String, host::WebSocket>,
     pub active_http: Option<storage::HttpActiveRequest>,
     pub active_ws: Option<storage::WsActiveConfig>,
     pub pomodoro_overlay_visible: bool,
     pub highlighted_paths: Vec<String>,
+    pub open_web_tabs: BTreeSet<String>,
 }
 
 #[derive(Serialize)]
@@ -248,10 +251,37 @@ fn sync_pomodoro_schedule(pomo: &storage::PomodoroState) {
     }
 }
 
-fn broadcast_all_views(msg: &str) {
+fn broadcast_all_views(plugin: &Toolset, msg: &str) {
     let _ = host::post_view_message(VIEW, msg);
     let _ = host::post_view_message(VIEW_MODAL_DIALOG, msg);
     let _ = host::post_view_message(VIEW_POMODORO_OVERLAY, msg);
+    for key in &plugin.open_web_tabs {
+        let _ = host::post_tab_message(VIEW_WEB_TAB, key, msg);
+    }
+}
+
+fn broadcast_tool_views(plugin: &Toolset, msg: &str) {
+    let _ = host::post_view_message(VIEW, msg);
+    let _ = host::post_view_message(VIEW_MODAL_DIALOG, msg);
+    for key in &plugin.open_web_tabs {
+        let _ = host::post_tab_message(VIEW_WEB_TAB, key, msg);
+    }
+}
+
+fn pick_near_caret(ctx: &Invocation, title: &str, items: &[PickItem]) -> Result<Option<String>, Error> {
+    if let Some(ed) = ctx.editor() {
+        let line = ed
+            .selections()
+            .ok()
+            .and_then(|s| s.into_iter().next())
+            .map(|r| r.start.line)
+            .unwrap_or(0);
+        return match host::pick_at(title, &ed.path(), line, items) {
+            Ok(picked) => Ok(picked),
+            Err(_) => host::pick(title, items),
+        };
+    }
+    host::pick(title, items)
 }
 
 fn set_pomodoro_overlay_visible(plugin: &mut Toolset, visible: bool) {
@@ -270,7 +300,7 @@ fn set_pomodoro_overlay_visible(plugin: &mut Toolset, visible: bool) {
     }
 }
 
-fn toggle_or_reset_pomodoro(reset: bool) -> Result<storage::PomodoroState, Error> {
+fn toggle_or_reset_pomodoro(plugin: &Toolset, reset: bool) -> Result<storage::PomodoroState, Error> {
     let pomo = if reset {
         storage::PomodoroState {
             phase: "focus".into(),
@@ -300,11 +330,11 @@ fn toggle_or_reset_pomodoro(reset: bool) -> Result<storage::PomodoroState, Error
     storage::save_json(storage::KEY_POMODORO, &pomo)?;
     sync_pomodoro_schedule(&pomo);
     refresh_status_menu();
-    broadcast_all_views(&json!({ "op": "pomodoro-sync", "locale": effective_locale(), "pomodoro": pomo }).to_string());
+    broadcast_all_views(plugin, &json!({ "op": "pomodoro-sync", "locale": effective_locale(), "pomodoro": pomo }).to_string());
     Ok(pomo)
 }
 
-fn handle_pomodoro_timer_tick() {
+fn handle_pomodoro_timer_tick(plugin: &Toolset) {
     let mut pomo = storage::load_pomodoro();
     if !pomo.running {
         host::cancel_schedule(POMODORO_TIMER_ID);
@@ -359,7 +389,7 @@ fn handle_pomodoro_timer_tick() {
         sync_pomodoro_schedule(&pomo);
     }
     refresh_status_menu();
-    broadcast_all_views(&json!({ "op": "pomodoro-sync", "locale": effective_locale(), "pomodoro": pomo }).to_string());
+    broadcast_all_views(plugin, &json!({ "op": "pomodoro-sync", "locale": effective_locale(), "pomodoro": pomo }).to_string());
 }
 
 fn clear_all_highlights(plugin: &mut Toolset) {
@@ -428,8 +458,7 @@ impl Plugin for Toolset {
                             "closed": closed,
                         })
                         .to_string();
-                        let _ = host::post_view_message(VIEW, &msg);
-                        let _ = host::post_view_message(VIEW_MODAL_DIALOG, &msg);
+                        broadcast_tool_views(self, &msg);
                     }
                 }
                 Event::WatchedFilesChanged(changed) => {
@@ -446,11 +475,10 @@ impl Plugin for Toolset {
                         "removed": changed.removed,
                     })
                     .to_string();
-                    let _ = host::post_view_message(VIEW, &msg);
-                    let _ = host::post_view_message(VIEW_MODAL_DIALOG, &msg);
+                    broadcast_tool_views(self, &msg);
                 }
                 Event::Timer(id) if id == POMODORO_TIMER_ID => {
-                    handle_pomodoro_timer_tick();
+                    handle_pomodoro_timer_tick(self);
                 }
                 Event::ProjectClosed(_) => {
                     self.ws_conns.clear();
@@ -475,8 +503,7 @@ impl Plugin for Toolset {
                         "languagePref": language_pref,
                     })
                     .to_string();
-                    let _ = host::post_view_message(VIEW, &msg);
-                    let _ = host::post_view_message(VIEW_MODAL_DIALOG, &msg);
+                    broadcast_tool_views(self, &msg);
                 }
                 _ => {}
             }
@@ -487,6 +514,11 @@ impl Plugin for Toolset {
         match id {
             "open" => {
                 host::reveal_view(VIEW)?;
+                Ok(None)
+            }
+            "open-in-tab" => {
+                let pending = parse_open_arg(arg)?;
+                self.open_tool_in_editor_tab(pending, None)?;
                 Ok(None)
             }
             "open-tool" => {
@@ -516,7 +548,7 @@ impl Plugin for Toolset {
                     } else {
                         "Send selection to Toolset tool"
                     };
-                    let Some(chosen) = host::pick(prompt, &items)? else {
+                    let Some(chosen) = pick_near_caret(ctx, prompt, &items)? else {
                         return Err(Error::Cancelled);
                     };
                     chosen
@@ -562,7 +594,7 @@ impl Plugin for Toolset {
                         })
                         .collect();
                     let prompt = if zh { "应用自定义正则规则" } else { "Apply Custom Regex Rule" };
-                    let Some(chosen) = host::pick(prompt, &items)? else {
+                    let Some(chosen) = pick_near_caret(ctx, prompt, &items)? else {
                         return Err(Error::Cancelled);
                     };
                     rules.into_iter().find(|r| r.id == chosen).ok_or(Error::Cancelled)?
@@ -594,7 +626,18 @@ impl Plugin for Toolset {
                     }
                     Err(e) => return Err(e),
                 };
-                let raw = clip.text.ok_or_else(|| Error::Invalid("Clipboard does not contain text".into()))?;
+                let Some(raw) = clip.text else {
+                    let _ = host::message(
+                        NotificationLevel::Warning,
+                        "Toolset",
+                        if zh {
+                            "剪贴板中没有可格式化的文本内容。"
+                        } else {
+                            "Clipboard does not contain text."
+                        },
+                    );
+                    return Err(Error::Invalid("Clipboard does not contain text".into()));
+                };
                 let indent = read_settings().default_indent;
                 let formatted = formats::format_json(&raw, &indent, false)?;
                 let _ = host::copy_to_clipboard(&formatted);
@@ -648,15 +691,24 @@ impl Plugin for Toolset {
                     })?;
                     Ok(None)
                 } else {
+                    let _ = host::message(
+                        NotificationLevel::Warning,
+                        "Toolset",
+                        if zh {
+                            "剪贴板为空，无法识别二维码。"
+                        } else {
+                            "Clipboard is empty."
+                        },
+                    );
                     Err(Error::Invalid("Clipboard is empty".into()))
                 }
             }
             "pomodoro-toggle" => {
-                toggle_or_reset_pomodoro(false)?;
+                toggle_or_reset_pomodoro(self, false)?;
                 Ok(None)
             }
             "pomodoro-reset" => {
-                toggle_or_reset_pomodoro(true)?;
+                toggle_or_reset_pomodoro(self, true)?;
                 Ok(None)
             }
             "toggle-pomodoro-overlay" => {
@@ -809,6 +861,32 @@ impl Toolset {
         let _ = host::post_view_message(VIEW, &json!({ "op": "open-tool", "pending": pending }).to_string());
         Ok(())
     }
+
+    fn open_tool_in_editor_tab(&mut self, pending: PendingOpen, custom_title: Option<&str>) -> Result<(), Error> {
+        let meta = catalog::find_tool(&pending.tool_id)
+            .ok_or_else(|| Error::Invalid(format!("Unknown tool {:?}", pending.tool_id)))?;
+        let max_recent = read_settings().max_history_items;
+        let _ = storage::push_recent(&pending.tool_id, max_recent);
+        refresh_status_menu();
+        let locale = effective_locale();
+        let title = custom_title
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| catalog::title_for_locale(meta, &locale));
+        let key = format!("tool:{}", pending.tool_id);
+        self.open_web_tabs.insert(key.clone());
+        self.pending_web_tab_open.insert(key.clone(), pending.clone());
+        let mut wt = WebTab::new(VIEW_WEB_TAB, &key, title);
+        wt.placement = TabPlacement::BesideRight;
+        wt.params = Some(json!({ "toolId": pending.tool_id }).to_string());
+        host::open_web_tab(&wt)?;
+        let _ = host::post_tab_message(
+            VIEW_WEB_TAB,
+            &key,
+            &json!({ "op": "open-tool", "pending": pending }).to_string(),
+        );
+        Ok(())
+    }
 }
 
 fn parse_open_arg(arg: Option<&str>) -> Result<PendingOpen, Error> {
@@ -908,15 +986,76 @@ impl SearchProvider for Toolset {
 impl Views for Toolset {
     fn render(&mut self, view: &str, _viewport: Option<Viewport>, _ctx: &Invocation) -> Result<View, Error> {
         match view {
-            VIEW | VIEW_MODAL_DIALOG => Ok(View::new(Body::Message("Toolset is shown in its web view.".into()))),
+            VIEW | VIEW_MODAL_DIALOG | VIEW_WEB_TAB => Ok(View::new(Body::Message("Toolset is shown in its web view.".into()))),
             VIEW_POMODORO_OVERLAY => Ok(View::new(Body::Message("Pomodoro timer overlay.".into()))),
             _ => Err(Error::NotFound(view.into())),
         }
     }
 
     fn handle(&mut self, view: &str, event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
-        if !matches!(view, VIEW | VIEW_MODAL_DIALOG | VIEW_POMODORO_OVERLAY) {
+        if !matches!(view, VIEW | VIEW_MODAL_DIALOG | VIEW_POMODORO_OVERLAY | VIEW_WEB_TAB) {
             return Err(Error::NotFound(view.into()));
+        }
+        if view == VIEW_WEB_TAB {
+            if let Some(tm) = event.tab_message() {
+                self.open_web_tabs.insert(tm.key.clone());
+                if let Ok(msg) = serde_json::from_str::<Value>(&tm.text) {
+                    match msg.get("op").and_then(Value::as_str) {
+                        Some("ready") => {
+                            let settings = read_settings();
+                            let (locale, ide_locale, language_pref) = effective_locale_info();
+                            let tab_pending = self.pending_web_tab_open.remove(&tm.key).or_else(|| {
+                                let tool_id = tm.key.strip_prefix("tool:")?;
+                                catalog::find_tool(tool_id)?;
+                                Some(PendingOpen {
+                                    tool_id: tool_id.to_owned(),
+                                    input_text: None,
+                                    image_base64: None,
+                                })
+                            });
+                            let init = json!({
+                                "op": "init",
+                                "view": VIEW_WEB_TAB,
+                                "tabKey": tm.key,
+                                "locale": locale,
+                                "ideLocale": ide_locale,
+                                "languagePref": language_pref,
+                                "settings": settings,
+                                "workspace": storage::load_workspace(),
+                                "favorites": storage::load_favorites(),
+                                "recent": storage::load_recent(),
+                                "notes": storage::load_notes(),
+                                "regexRules": storage::load_regex_rules(),
+                                "regexHistory": storage::load_regex_history(),
+                                "hostsProfiles": storage::load_hosts_profiles(),
+                                "pomodoro": storage::load_pomodoro(),
+                                "pomodoroOverlayVisible": self.pomodoro_overlay_visible,
+                                "pending": tab_pending,
+                            });
+                            let _ = host::post_tab_message(VIEW_WEB_TAB, &tm.key, &init.to_string());
+                        }
+                        Some("rpc") => {
+                            let id = msg.get("id").cloned().unwrap_or(Value::Null);
+                            let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+                            let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
+                            let reply = match handle_rpc(self, method, &params, ctx) {
+                                Ok(data) => json!({ "op": "rpc-result", "id": id, "ok": true, "data": data }),
+                                Err(err) => json!({ "op": "rpc-result", "id": id, "ok": false, "error": err.to_string() }),
+                            };
+                            let _ = host::post_tab_message(VIEW_WEB_TAB, &tm.key, &reply.to_string());
+                        }
+                        _ => {}
+                    }
+                }
+            } else if let Some(vis) = event.tab_visibility() {
+                if vis.visible {
+                    self.open_web_tabs.insert(vis.key);
+                }
+            } else if let Some(closed_key) = event.tab_closed() {
+                self.open_web_tabs.remove(&closed_key);
+                self.pending_web_tab_open.remove(&closed_key);
+            }
+            return Ok(());
         }
         let ViewEvent::Message(raw) = event else {
             return Ok(());
@@ -939,10 +1078,10 @@ impl Views for Toolset {
                 }
                 Some("pomodoro-action") => match msg.get("action").and_then(Value::as_str) {
                     Some("toggle") => {
-                        let _ = toggle_or_reset_pomodoro(false);
+                        let _ = toggle_or_reset_pomodoro(self, false);
                     }
                     Some("reset") => {
-                        let _ = toggle_or_reset_pomodoro(true);
+                        let _ = toggle_or_reset_pomodoro(self, true);
                     }
                     Some("open") => {
                         let _ = self.open_tool_with(PendingOpen {
@@ -1098,7 +1237,7 @@ impl RunAnything for Toolset {
             return true;
         }
         if rest.eq_ignore_ascii_case("pomo") || rest.eq_ignore_ascii_case("pomodoro") {
-            return toggle_or_reset_pomodoro(false).is_ok();
+            return toggle_or_reset_pomodoro(self, false).is_ok();
         }
         if rest.eq_ignore_ascii_case("overlay") {
             let next = !self.pomodoro_overlay_visible;
@@ -2072,6 +2211,19 @@ pub fn handle_rpc(plugin: &mut Toolset, method: &str, params: &Value, ctx: &Invo
         "ui.openDialog" => {
             host::reveal_view(VIEW_MODAL_DIALOG)?;
             Ok(json!({ "opened": true }))
+        }
+        "ui.openInTab" => {
+            let tool_id = p_str(params, "toolId");
+            let title = params.get("title").and_then(Value::as_str);
+            plugin.open_tool_in_editor_tab(
+                PendingOpen {
+                    tool_id: tool_id.to_owned(),
+                    input_text: None,
+                    image_base64: None,
+                },
+                title,
+            )?;
+            Ok(json!({ "opened": true, "toolId": tool_id }))
         }
         "ui.togglePomodoroOverlay" => {
             let visible = params
@@ -3310,6 +3462,7 @@ mod tests {
             "editor.read",
             "editor.write",
             "clipboard",
+            "clipboard.read",
             "storage",
             "events",
             "database.schema",
@@ -3416,5 +3569,54 @@ mod tests {
         plugin.handle_events(&[Event::Timer(POMODORO_TIMER_ID.into())], &host.invocation());
         assert!(!storage::load_pomodoro().running);
         assert!(host.view_badges().get(VIEW).is_none());
+
+        // 6. WebTab open-in-tab + tab_message roundtrip + pick_at + message()
+        plugin.pending_open = Some(PendingOpen {
+            tool_id: "base64-codec".into(),
+            input_text: None,
+            image_base64: None,
+        });
+        plugin.run_command("open-in-tab", &host.invocation(), Some("json-tools")).unwrap();
+        assert!(plugin.open_web_tabs.contains("tool:json-tools"));
+        assert_eq!(
+            plugin.pending_open.as_ref().map(|p| p.tool_id.as_str()),
+            Some("base64-codec"),
+            "opening a WebTab must not clobber sidebar pending_open"
+        );
+        plugin
+            .handle(
+                VIEW_WEB_TAB,
+                ViewEvent::Other {
+                    kind: "tab-message".into(),
+                    data: r#"{"key":"tool:json-tools","text":"{\"op\":\"ready\"}"}"#.into(),
+                },
+                &host.invocation(),
+            )
+            .unwrap();
+        plugin
+            .handle(
+                VIEW_WEB_TAB,
+                ViewEvent::Other {
+                    kind: "tab-closed".into(),
+                    data: r#"{"key":"tool:json-tools"}"#.into(),
+                },
+                &host.invocation(),
+            )
+            .unwrap();
+        assert!(!plugin.open_web_tabs.contains("tool:json-tools"));
+
+        host.answer_next_prompt(Some(&["json-tools"]));
+        host.open_editor(
+            "/proj/src/theme.ts",
+            "typescript",
+            "hello",
+            &[(0, 0, 0, 5)],
+        );
+        plugin.run_command("send-selection", &host.invocation(), None).unwrap();
+        assert!(!host.pick_at_calls().is_empty());
+
+        host.set_clipboard(None, None);
+        assert!(plugin.run_command("format-clipboard-json", &host.invocation(), None).is_err());
+        assert!(!host.message_calls().is_empty());
     }
 }

@@ -3,10 +3,13 @@
   --ts-bg-elevated: var(--openidea-bg-elevated, #2b2d30);
   --ts-bg-hover: var(--openidea-bg-hover, rgba(255, 255, 255, 0.06));
   --ts-bg-selected: var(--openidea-bg-selected, rgba(53, 116, 240, 0.22));
-  --ts-bg-input: var(--openidea-bg-input, #1a1b1e);
+  --ts-bg-input: var(--openidea-bg-field, var(--openidea-bg-input, #1a1b1e));
+  --ts-bg-button: var(--openidea-bg-button, var(--openidea-bg-elevated, #2b2d30));
+  --ts-border-button: var(--openidea-border-button, var(--openidea-border, #393b40));
   --ts-fg: var(--openidea-fg, #dfe1e5);
   --ts-fg-strong: var(--openidea-fg-strong, #ffffff);
   --ts-fg-muted: var(--openidea-fg-muted, #868a91);
+  --ts-fg-faint: var(--openidea-fg-faint, #6e727a);
   --ts-border: var(--openidea-border, #393b40);
   --ts-focus: var(--openidea-focus-ring, #3574f0);
   --ts-accent: var(--openidea-accent, #3574f0);
@@ -15,6 +18,12 @@
   --ts-warning: var(--openidea-warning, #e0a84b);
   --ts-success: var(--openidea-success, #57965c);
   --ts-info: var(--openidea-info, #548af7);
+  --ts-row-height: var(--openidea-list-row-height, 24px);
+  --ts-h-field: var(--openidea-h-field, 25px);
+  --ts-h-button: var(--openidea-h-button, 24px);
+  --ts-h-control: var(--openidea-h-control, 24px);
+  --ts-radius-control: var(--openidea-radius-control, 4px);
+  --ts-radius-toolbar-btn: var(--openidea-radius-toolbar-button, 4px);
   --ts-font-ui: var(--openidea-font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
   --ts-font-mono: var(--openidea-font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
   --ts-font-size: var(--openidea-font-size, 12px);
@@ -25,10 +34,13 @@
   --ts-bg-elevated: var(--openidea-bg-elevated, #ffffff);
   --ts-bg-hover: var(--openidea-bg-hover, rgba(0, 0, 0, 0.05));
   --ts-bg-selected: var(--openidea-bg-selected, rgba(53, 116, 240, 0.14));
-  --ts-bg-input: var(--openidea-bg-input, #ffffff);
+  --ts-bg-input: var(--openidea-bg-field, var(--openidea-bg-input, #ffffff));
+  --ts-bg-button: var(--openidea-bg-button, var(--openidea-bg-elevated, #ffffff));
+  --ts-border-button: var(--openidea-border-button, var(--openidea-border, #dfe1e5));
   --ts-fg: var(--openidea-fg, #26292e);
   --ts-fg-strong: var(--openidea-fg-strong, #000000);
   --ts-fg-muted: var(--openidea-fg-muted, #6c707e);
+  --ts-fg-faint: var(--openidea-fg-faint, #8c919b);
   --ts-border: var(--openidea-border, #dfe1e5);
 }
 
@@ -91,9 +103,9 @@ body,
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 4px;
+  width: var(--ts-h-control);
+  height: var(--ts-h-control);
+  border-radius: var(--ts-radius-toolbar-btn);
   border: 1px solid transparent;
   background: transparent;
   color: var(--ts-fg-muted);
@@ -102,7 +114,7 @@ body,
 }
 
 .ts-icon-btn:hover {
-  background: var(--ts-bg-hover);
+  background: var(--openidea-bg-toolbar-hover, var(--ts-bg-hover));
   color: var(--ts-fg-strong);
 }
 
@@ -327,7 +339,7 @@ body,
   align-items: center;
   justify-content: space-between;
   gap: 4px;
-  height: 24px;
+  height: var(--ts-row-height);
   padding: 0 6px 0 14px;
   border-left: 2px solid transparent;
   color: var(--ts-fg);
@@ -608,11 +620,11 @@ body,
   align-items: center;
   justify-content: center;
   gap: 4px;
-  height: 24px;
+  height: var(--ts-h-button);
   padding: 0 8px;
-  border-radius: 4px;
-  border: 1px solid var(--ts-border);
-  background: var(--ts-bg-elevated);
+  border-radius: var(--ts-radius-control);
+  border: 1px solid var(--ts-border-button);
+  background: var(--ts-bg-button);
   color: var(--ts-fg);
   cursor: pointer;
   font-size: 11.5px;
@@ -620,19 +632,24 @@ body,
 }
 
 .ts-btn:hover:not(:disabled) {
-  background: var(--ts-bg-hover);
+  background: var(--openidea-bg-toolbar-hover, var(--ts-bg-hover));
   border-color: var(--ts-focus);
 }
 
 .ts-btn:disabled {
+  color: var(--ts-fg-faint);
   opacity: 0.45;
   cursor: not-allowed;
 }
 
 .ts-btn.primary {
-  background: var(--ts-accent);
-  border-color: var(--ts-accent);
-  color: var(--ts-fg-on-accent);
+  background: var(--openidea-bg-button-primary, var(--ts-accent));
+  border-color: var(--openidea-bg-button-primary, var(--ts-accent));
+  color: var(--openidea-fg-button-primary, var(--ts-fg-on-accent));
+}
+
+.ts-btn.primary:hover:not(:disabled) {
+  background: var(--openidea-bg-button-primary-hover, var(--ts-accent));
 }
 
 .ts-btn.danger {
@@ -650,8 +667,8 @@ body,
 .ts-select,
 .ts-textarea {
   width: 100%;
-  border-radius: 4px;
-  border: 1px solid var(--ts-border);
+  border-radius: var(--ts-radius-control);
+  border: 1px solid var(--ts-border-button);
   background: var(--ts-bg-input);
   color: var(--ts-fg);
   font-family: var(--ts-font-ui);
@@ -662,7 +679,7 @@ body,
 
 .ts-input,
 .ts-select {
-  height: 25px;
+  height: var(--ts-h-field);
   padding: 0 7px;
 }
 
@@ -699,6 +716,12 @@ body,
   font-size: 11.5px;
   color: var(--ts-fg);
   cursor: pointer;
+}
+
+.ts-inline-check input[type="checkbox"] {
+  accent-color: var(--openidea-bg-button-primary, var(--ts-accent));
+  background: var(--openidea-bg-checkbox, var(--ts-bg-input));
+  border-color: var(--openidea-border-checkbox, var(--ts-border));
 }
 
 .ts-box {

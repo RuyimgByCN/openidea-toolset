@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { copyToClipboard, openHostFile, saveHostFile } from "../bridge";
 import { ToolActionBar } from "../components/ToolActionBar";
+import { useOpenIdeaFileDrop } from "../hooks/useOpenIdeaFileDrop";
 import { useToolState } from "../hooks/useToolState";
 import { tx } from "../i18n";
 import type { ToolProps } from "../types";
@@ -25,6 +26,26 @@ export default function SvgStudioTool({ tabId, locale, initialInput, onConsumeIn
   const [status, setStatus] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const hostDragActive = useOpenIdeaFileDrop((files) => {
+    const f = files[0];
+    if (!f) return;
+    if (f.data.byteLength > 2 * 1024 * 1024) {
+      setErr(tx(locale, `File ${f.name} is too large for SVG Studio (> 2 MiB)`, `文件 ${f.name} 超过 2 MiB，不适合 SVG 预览`));
+      return;
+    }
+    const sample = f.data.subarray(0, Math.min(f.data.byteLength, 4096));
+    if (sample.includes(0)) {
+      setErr(tx(locale, `Binary file ${f.name} is not valid SVG XML`, `二进制文件 ${f.name} 不是有效的 SVG`));
+      return;
+    }
+    const text = new TextDecoder("utf-8").decode(f.data);
+    if (!f.name.toLowerCase().endsWith(".svg") && !text.toLowerCase().includes("<svg")) {
+      setErr(tx(locale, `File ${f.name} does not contain an <svg> element`, `文件 ${f.name} 未包含 <svg> 标签`));
+      return;
+    }
+    setErr(null);
+    setSaved((p) => ({ ...p, svg: text }));
+  });
 
   useEffect(() => {
     if (initialInput != null) {
@@ -141,7 +162,7 @@ export default function SvgStudioTool({ tabId, locale, initialInput, onConsumeIn
       />
 
       <div
-        className={`ts-dropzone ${dragOver ? "active" : ""}`}
+        className={`ts-dropzone ${dragOver || hostDragActive ? "active" : ""}`}
         onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
         onDragLeave={() => setDragOver(false)}
         onDrop={async (e) => {

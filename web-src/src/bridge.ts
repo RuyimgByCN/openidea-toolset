@@ -11,6 +11,25 @@ export interface FileFilter {
   extensions: string[];
 }
 
+export interface DroppedHostFile {
+  name: string;
+  data: Uint8Array;
+}
+
+export interface OpenIdeaTabInfo {
+  tabId: string;
+  key: string;
+  title: string;
+  params: string | null;
+  visible: boolean;
+}
+
+export interface OpenIdeaTabApi {
+  get: () => Promise<OpenIdeaTabInfo | null>;
+  onChange: (fn: (tab: OpenIdeaTabInfo) => void) => () => void;
+  close: () => Promise<void>;
+}
+
 export interface OpenIdeaApi {
   postMessage: (text: string) => void;
   onMessage: (fn: (text: string) => void) => void;
@@ -18,6 +37,9 @@ export interface OpenIdeaApi {
   onThemeChange?: (fn: (theme: OpenIdeaTheme) => void) => void;
   openFile?: (opts?: { filters?: FileFilter[] }) => Promise<{ name: string; data: Uint8Array } | null>;
   saveFile?: (opts: { name: string; data: string | Uint8Array | Blob; filters?: FileFilter[] }) => Promise<string | null>;
+  onFileDrop?: (fn: (files: DroppedHostFile[]) => void) => () => void;
+  onFileDragState?: (fn: (state: { active: boolean }) => void) => () => void;
+  tab?: OpenIdeaTabApi | null;
 }
 
 declare global {

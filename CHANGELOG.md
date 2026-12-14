@@ -1,3 +1,9 @@
+## 0.7.2 (OpenIDEA v0.1.60 / API 1.23)
+- Build against OpenIDEA `v0.1.60` (`engines.openidea = "^1.23"`).
+- Add `toolset-tab` Editor WebTab (`open-in-tab`) with isolated pending-open state so opening tools in a tab does not clobber sidebar navigation.
+- Add native `window.openidea.onFileDrop` and `onFileDragState` across Image Converter, File Verify, Hex Viewer, QR Code, and SVG Studio tools (with size, binary NUL-byte, and `.svg` validation guards).
+- Upgrade quick pickers to `host::pick_at` with `host::pick` fallback, mark contextual `hide-pomodoro-overlay` with `hidden = true`, and adopt `#9865` control theme tokens.
+
 ## 0.7.1 (OpenIDEA v0.1.58 / API 1.21)
 - Build against OpenIDEA `v0.1.58` (`engines.openidea = "^1.21"`).
 - Add background Pomodoro timer scheduling (`host::schedule("pomodoro-tick")` / `Event::Timer`) so status bar countdowns, stripe view badges (`host::set_view_badge`), and completion notifications continue updating even when the Toolset panel is closed.

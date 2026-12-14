@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import { copyToClipboard, openHostFile, saveHostFile } from "../bridge";
+import { useOpenIdeaFileDrop } from "../hooks/useOpenIdeaFileDrop";
 import { tx } from "../i18n";
 import type { ToolProps } from "../types";
 
@@ -30,6 +31,10 @@ export default function ImageConvertTool({ locale }: ToolProps) {
   const [status, setStatus] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const hostDragActive = useOpenIdeaFileDrop((files) => {
+    const f = files[0];
+    if (f) ingestFileBytes(f.name, f.data);
+  });
 
   const loadDataUrl = (url: string, rawSvg?: string) => {
     const t = url.trim();
@@ -185,7 +190,7 @@ export default function ImageConvertTool({ locale }: ToolProps) {
       />
 
       <div
-        className={`ts-dropzone ${dragOver ? "active" : ""}`}
+        className={`ts-dropzone ${dragOver || hostDragActive ? "active" : ""}`}
         onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
         onDragLeave={() => setDragOver(false)}
         onDrop={async (e) => {

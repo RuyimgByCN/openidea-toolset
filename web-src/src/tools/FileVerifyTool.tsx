@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { bridge, copyToClipboard, openHostFile } from "../bridge";
+import { useOpenIdeaFileDrop } from "../hooks/useOpenIdeaFileDrop";
 import { tx } from "../i18n";
 import type { ToolProps } from "../types";
 
@@ -83,6 +84,15 @@ export default function FileVerifyTool({ locale }: ToolProps) {
     await hashBytes(file.name, buf, target === "a" ? setFileA : setFileB);
   };
 
+  const hostDragActive = useOpenIdeaFileDrop((files) => {
+    if (subtab === "compare") {
+      if (files[0]) void hashBytes(files[0].name, files[0].data, setFileA);
+      if (files[1]) void hashBytes(files[1].name, files[1].data, setFileB);
+    } else if (files[0]) {
+      void hashBytes(files[0].name, files[0].data, setFileA);
+    }
+  });
+
   const expectedNorm = expected.trim().toLowerCase().replace(/^sha256:|^md5:|^sha1:|^sha512:/, "");
   const matchedAlg = fileA && expectedNorm
     ? ALGS.find(([k]) => fileA[k].toLowerCase() === expectedNorm)?.[1] ?? null
@@ -110,7 +120,7 @@ export default function FileVerifyTool({ locale }: ToolProps) {
       {subtab === "single" ? (
         <div className="ts-col">
           <div
-            className={`ts-dropzone ${dragOver ? "active" : ""}`}
+            className={`ts-dropzone ${dragOver || hostDragActive ? "active" : ""}`}
             onClick={() => pickHost("a")}
             onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
             onDragLeave={() => setDragOver(false)}

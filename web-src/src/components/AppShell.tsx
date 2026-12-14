@@ -49,6 +49,7 @@ export function AppShell() {
   const [wsPush, setWsPush] = useState<WsPushEvent | null>(null);
   const [pomodoro, setPomodoro] = useState<PomodoroState>(DEFAULT_POMODORO);
   const [hostViewId, setHostViewId] = useState<string>("toolset");
+  const isWebTab = typeof window !== "undefined" && Boolean(window.openidea?.tab);
 
   const [isNarrow, setIsNarrow] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth < NARROW_BREAKPOINT : false,
@@ -208,10 +209,11 @@ export function AppShell() {
 
     let t1: ReturnType<typeof setTimeout> | undefined;
     let t2: ReturnType<typeof setTimeout> | undefined;
+    let offTab: (() => void) | undefined;
 
     if (!readyRef.current) {
       readyRef.current = true;
-      bridge.requestInit().then((init) => {
+      bridge.requestInit().then(async (init) => {
         if (init.view) setHostViewId(init.view);
         const initLocale = init.locale || "en";
         setLocale(initLocale);
@@ -230,7 +232,39 @@ export function AppShell() {
         let initialTabs: WorkspaceTab[] = [];
         let initialActive: string | null = null;
 
-        if (init.settings?.restoreLastTabs && init.workspace?.tabs?.length) {
+        let tabParamToolId: string | null = null;
+        if (window.openidea?.tab) {
+          try {
+            const info = await window.openidea.tab.get();
+            if (info?.params) {
+              const parsed = JSON.parse(info.params) as { toolId?: string };
+              if (typeof parsed.toolId === "string" && findToolMeta(parsed.toolId)) {
+                tabParamToolId = parsed.toolId;
+              }
+            }
+          } catch {
+            // ignore invalid tab params
+          }
+          offTab = window.openidea.tab.onChange((info) => {
+            if (!info?.params) return;
+            try {
+              const parsed = JSON.parse(info.params) as { toolId?: string };
+              if (typeof parsed.toolId === "string" && findToolMeta(parsed.toolId)) {
+                openTool(parsed.toolId);
+              }
+            } catch {
+              // ignore
+            }
+          });
+        }
+
+        if (tabParamToolId) {
+          const meta = findToolMeta(tabParamToolId)!;
+          const tabId = makeTabId(tabParamToolId);
+          const title = initZh ? meta.titleZh : meta.titleEn;
+          initialTabs = [{ tabId, toolId: tabParamToolId, title, customTitle: null }];
+          initialActive = tabId;
+        } else if (init.settings?.restoreLastTabs && init.workspace?.tabs?.length) {
           initialTabs = init.workspace.tabs.filter((t) => Boolean(findToolMeta(t.toolId)));
           initialActive = initialTabs.some((t) => t.tabId === init.workspace.activeTabId)
             ? init.workspace.activeTabId
@@ -284,6 +318,7 @@ export function AppShell() {
     }
     return () => {
       off();
+      offTab?.();
       if (t1) clearTimeout(t1);
       if (t2) clearTimeout(t2);
     };
@@ -542,7 +577,20 @@ export function AppShell() {
           </button>
         )}
 
-        {hostViewId !== "toolset-modal" && (
+        {!isWebTab && hostViewId !== "toolset-tab" && bridge.isHosted && activeMeta && (
+          <button
+            type="button"
+            className="ts-icon-btn"
+            onClick={() => {
+              bridge.rpc("ui.openInTab", { toolId: activeMeta.id }).catch(() => {});
+            }}
+            title={tx(locale, "Open in Editor Tab", "在编辑器标签页打开")}
+          >
+            ⧉
+          </button>
+        )}
+
+        {hostViewId !== "toolset-modal" && !isWebTab && (
           <button
             type="button"
             className="ts-icon-btn"

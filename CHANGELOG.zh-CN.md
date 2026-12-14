@@ -1,3 +1,9 @@
+## 0.7.2（适配 OpenIDEA v0.1.60 / API 1.23）
+- 基于 OpenIDEA `v0.1.60`（`engines.openidea = "^1.23"`）构建。
+- 新增编辑器标签页 `toolset-tab`（`open-in-tab`），并隔离侧边栏与 WebTab 待打开状态。
+- 在图片转换、文件校验、Hex 查看器、二维码与 SVG Studio 中接入原生 `onFileDrop` / `onFileDragState` 拖放支持（含大小、二进制与 `.svg` 校验防护）。
+- 将快速选择器升级为 `host::pick_at`（含 `host::pick` 回退），为上下文命令设置 `hidden = true`，并对齐 `#9865` 控件主题令牌。
+
 ## 0.7.1（适配 OpenIDEA v0.1.58 / API 1.21）
 - 基于 OpenIDEA `v0.1.58`（`engines.openidea = "^1.21"`）构建。
 - 接入后台自调度定时器（`host::schedule("pomodoro-tick")` / `Event::Timer`）与视图分钟角标（`host::set_view_badge`），即使关闭 Toolset 面板，状态栏倒计时、角标与周期结束提醒仍可持续运行。
