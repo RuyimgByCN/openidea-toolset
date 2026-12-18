@@ -106,10 +106,28 @@ export default function TextDiffTool({ tabId, locale, initialInput, onConsumeIni
         {diff.lines.map((line, i) => (
           <div
             key={i}
+            title={tx(locale, "Click to open in native IDE Diff at this line", "点击在原生 IDE Diff 中定位到该行")}
+            onClick={() => {
+              const targetLine = Math.max(
+                0,
+                (line.kind === "del" ? (line.leftNo ?? 1) : (line.rightNo ?? line.leftNo ?? 1)) - 1,
+              );
+              bridge.openDiff({
+                left: saved.left,
+                right: saved.right,
+                leftLabel: tx(locale, "Left (Original)", "左侧（原文本）"),
+                rightLabel: tx(locale, "Right (Modified)", "右侧（新文本）"),
+                title: tx(locale, "Toolset Diff", "Toolset 文本比对"),
+                fileName: saved.fileName || "compare.txt",
+                line: targetLine,
+                side: line.kind === "del" ? "left" : "right",
+              });
+            }}
             style={{
               display: "flex",
               gap: 8,
               padding: "1px 4px",
+              cursor: "pointer",
               background:
                 line.kind === "add"
                   ? "rgba(87, 150, 92, 0.16)"

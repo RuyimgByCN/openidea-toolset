@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { bridge } from "../bridge";
 import { ToolActionBar } from "../components/ToolActionBar";
 import { useToolState } from "../hooks/useToolState";
 import { tx } from "../i18n";
@@ -91,6 +92,29 @@ export default function SpringConfigTool({ locale, initialInput, onConsumeInitia
     .map((r) => `[${r.status.toUpperCase()}] ${r.key}: ${r.left || "∅"} -> ${r.right || "∅"}`)
     .join("\n");
 
+  const openNativeConfigDiff = (focusKey?: string, focusStatus?: string) => {
+    const leftLines: string[] = [];
+    const rightLines: string[] = [];
+    let focusLine = 0;
+    visibleDiffRows.forEach((r, idx) => {
+      if (r.key === focusKey) {
+        focusLine = idx;
+      }
+      leftLines.push(r.left ? `${r.key}=${r.left}` : `# (absent) ${r.key}`);
+      rightLines.push(r.right ? `${r.key}=${r.right}` : `# (absent) ${r.key}`);
+    });
+    bridge.openDiff({
+      left: leftLines.join("\n"),
+      right: rightLines.join("\n"),
+      leftLabel: tx(locale, `Left (${saved.leftFmt})`, `左侧 (${saved.leftFmt})`),
+      rightLabel: tx(locale, `Right (${saved.rightFmt})`, `右侧 (${saved.rightFmt})`),
+      title: tx(locale, "Config Diff", "环境配置比对"),
+      fileName: "config-diff.properties",
+      line: focusKey ? focusLine : undefined,
+      side: focusStatus === "removed" ? "left" : "right",
+    });
+  };
+
   return (
     <div className="ts-tool">
       <div className="ts-tool-head">
@@ -173,6 +197,14 @@ export default function SpringConfigTool({ locale, initialInput, onConsumeInitia
             <span className="ts-badge bad">-{diffed.summary.removed}</span>
             <span className="ts-badge">~{diffed.summary.changed}</span>
             <span className="ts-badge">={diffed.summary.same}</span>
+            <button
+              type="button"
+              className="ts-btn sm"
+              disabled={visibleDiffRows.length === 0}
+              onClick={() => openNativeConfigDiff()}
+            >
+              {tx(locale, "Open Native IDE Diff", "打开原生 Diff")}
+            </button>
           </div>
 
           <div className="ts-split">
@@ -237,7 +269,12 @@ export default function SpringConfigTool({ locale, initialInput, onConsumeInitia
               </thead>
               <tbody>
                 {visibleDiffRows.map((r) => (
-                  <tr key={r.key}>
+                  <tr
+                    key={r.key}
+                    onClick={() => openNativeConfigDiff(r.key, r.status)}
+                    title={tx(locale, "Click to open in native IDE Diff at this key", "点击在原生 IDE Diff 中定位此配置键")}
+                    style={{ cursor: "pointer" }}
+                  >
                     <td className="ts-mono">{r.key}</td>
                     <td>
                       <span className={`ts-badge ${r.status === "added" ? "good" : r.status === "removed" ? "bad" : ""}`}>

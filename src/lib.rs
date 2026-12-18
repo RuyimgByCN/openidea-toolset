@@ -21,9 +21,10 @@ use openidea_plugin::search::{SearchItem, SearchPage, SearchProvider, SearchTarg
 use openidea_plugin::text::{offset, position};
 use openidea_plugin::views::{Body, TabBadge, TabPlacement, View, ViewEvent, Viewport, Views, WebTab};
 use openidea_plugin::{
-    Context, DatabaseTableRef, DecorationColors, Error, Event, EventKind, FileDialog, FileFilter, Invocation,
-    NotificationLevel, PickItem, Plugin, Range, RunAnything, RunAnythingItem, StatusItem, StatusMenuEntry,
-    StyledDecoration, TextEdit, TextEditor, host, register_plugin,
+    ContentAction, ContentTab, Context, DatabaseTableRef, DecorationColors, Error, Event,
+    EventKind, FileDialog, FileDiff, FileFilter, Invocation, NotificationLevel, PickItem, Plugin,
+    Range, ReviewSide, RunAnything, RunAnythingItem, StatusItem, StatusMenuEntry, StyledDecoration,
+    TextEdit, TextEditor, host, register_plugin,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -57,6 +58,7 @@ pub struct Toolset {
     pub pomodoro_overlay_visible: bool,
     pub highlighted_paths: Vec<String>,
     pub open_web_tabs: BTreeSet<String>,
+    pub last_http_status: Option<u16>,
 }
 
 #[derive(Serialize)]
@@ -70,6 +72,7 @@ struct SettingsSnapshot {
     pomodoro_focus_minutes: u32,
     pomodoro_break_minutes: u32,
     pomodoro_long_break_minutes: u32,
+    pomodoro_reveal_dialog_on_finish: bool,
     restore_last_tabs: bool,
     enable_editor_highlights: bool,
 }
@@ -84,6 +87,7 @@ fn read_settings() -> SettingsSnapshot {
         pomodoro_focus_minutes: host::setting_number("pomodoroFocusMinutes").map_or(25, |n| (n as u32).clamp(1, 180)),
         pomodoro_break_minutes: host::setting_number("pomodoroBreakMinutes").map_or(5, |n| (n as u32).clamp(1, 60)),
         pomodoro_long_break_minutes: host::setting_number("pomodoroLongBreakMinutes").map_or(15, |n| (n as u32).clamp(1, 90)),
+        pomodoro_reveal_dialog_on_finish: host::setting_bool("pomodoroRevealDialogOnFinish").unwrap_or(false),
         restore_last_tabs: host::setting_bool("restoreLastTabs").unwrap_or(true),
         enable_editor_highlights: host::setting_bool("enableEditorHighlights").unwrap_or(true),
     }
@@ -306,6 +310,117 @@ fn sync_web_tab_badges(plugin: &Toolset) {
             );
         }
     }
+    if plugin.open_web_tabs.contains("tool:http-client") {
+        if let Some(status) = plugin.last_http_status {
+            set_http_tab_badge_for_status(plugin, status);
+        } else {
+            let _ = host::set_web_tab_badge(
+                VIEW_WEB_TAB,
+                "tool:http-client",
+                TabBadge::None,
+                None,
+                None,
+            );
+        }
+    }
+}
+
+fn http_status_tone(status: u16) -> TabBadge {
+    if status < 300 {
+        TabBadge::Success
+    } else if status < 400 {
+        TabBadge::Accent
+    } else if status < 500 {
+        TabBadge::Warning
+    } else {
+        TabBadge::Danger
+    }
+}
+
+fn set_http_tab_badge_for_status(plugin: &Toolset, status: u16) {
+    if !plugin.open_web_tabs.contains("tool:http-client") {
+        return;
+    }
+    let bucket = match status / 100 {
+        1..=5 => format!("{}xx", status / 100),
+        _ => "HTTP".to_owned(),
+    };
+    let tooltip = format!("HTTP {status}");
+    let _ = host::set_web_tab_badge(
+        VIEW_WEB_TAB,
+        "tool:http-client",
+        http_status_tone(status),
+        Some(&bucket),
+        Some(&tooltip),
+    );
+}
+
+fn set_http_tab_badge_pending(plugin: &Toolset) {
+    if !plugin.open_web_tabs.contains("tool:http-client") {
+        return;
+    }
+    let _ = host::set_web_tab_badge(
+        VIEW_WEB_TAB,
+        "tool:http-client",
+        TabBadge::Accent,
+        None,
+        Some("Sending HTTP request..."),
+    );
+}
+
+fn set_http_tab_badge_error(plugin: &Toolset) {
+    if !plugin.open_web_tabs.contains("tool:http-client") {
+        return;
+    }
+    let _ = host::set_web_tab_badge(
+        VIEW_WEB_TAB,
+        "tool:http-client",
+        TabBadge::Danger,
+        None,
+        Some("HTTP request failed"),
+    );
+}
+
+fn handle_view_host_op(msg: &Value) -> bool {
+    match msg.get("op").and_then(Value::as_str) {
+        Some("open-diff") => {
+            let diff = FileDiff {
+                left: msg.get("left").and_then(Value::as_str).map(str::to_owned),
+                right: msg.get("right").and_then(Value::as_str).map(str::to_owned),
+                left_label: msg.get("leftLabel").and_then(Value::as_str).map(str::to_owned),
+                right_label: msg.get("rightLabel").and_then(Value::as_str).map(str::to_owned),
+                title: msg.get("title").and_then(Value::as_str).map(str::to_owned),
+            };
+            let file_name = msg.get("fileName").and_then(Value::as_str);
+            if let Some(line) = msg.get("line").and_then(Value::as_u64) {
+                let side = match msg.get("side").and_then(Value::as_str) {
+                    Some("left") => ReviewSide::Left,
+                    _ => ReviewSide::Right,
+                };
+                let _ = host::open_file_diff_at(&diff, file_name, line as u32, side);
+            } else {
+                let _ = host::open_file_diff(&diff, file_name);
+            }
+            true
+        }
+        Some("open-content-tab") => {
+            let key = msg.get("key").and_then(Value::as_str).unwrap_or("toolset-output");
+            let title = msg.get("title").and_then(Value::as_str).unwrap_or("Toolset Output");
+            let content = msg.get("content").and_then(Value::as_str).unwrap_or("");
+            let tab = ContentTab {
+                key: key.to_owned(),
+                title: title.to_owned(),
+                file_name: msg.get("fileName").and_then(Value::as_str).map(str::to_owned),
+                language: msg.get("language").and_then(Value::as_str).map(str::to_owned),
+                content: content.to_owned(),
+                read_only: msg.get("readOnly").and_then(Value::as_bool).unwrap_or(false),
+                actions: Vec::<ContentAction>::new(),
+            };
+            let _ = host::open_content_tab(&tab);
+            true
+        }
+        _ => false,
+    }
 }
 
 fn broadcast_all_views(plugin: &Toolset, msg: &str) {
@@ -441,6 +556,17 @@ fn handle_pomodoro_timer_tick(plugin: &Toolset) {
                 "Break finished! Ready to focus again."
             },
         );
+        if cfg.pomodoro_reveal_dialog_on_finish {
+            let _ = host::reveal_view(VIEW_MODAL_DIALOG);
+            let _ = host::post_view_message(
+                VIEW_MODAL_DIALOG,
+                &json!({
+                    "op": "open-tool",
+                    "pending": { "toolId": "pomodoro", "inputText": null, "imageBase64": null }
+                })
+                .to_string(),
+            );
+        }
     } else {
         pomo.remaining_seconds = rem;
         let _ = storage::save_json(storage::KEY_POMODORO, &pomo);
@@ -542,6 +668,7 @@ impl Plugin for Toolset {
                 }
                 Event::ProjectClosed(_) => {
                     self.ws_conns.clear();
+                    self.last_http_status = None;
                     sync_web_tab_badges(self);
                     self.active_http = None;
                     self.active_ws = None;
@@ -837,9 +964,20 @@ impl Plugin for Toolset {
                     .clone()
                     .or_else(storage::load_active_http)
                     .ok_or_else(|| Error::Invalid("Open HTTP Client and configure a request first".into()))?;
+                set_http_tab_badge_pending(self);
                 let payload = match extra_tools::execute_http_request(&req) {
-                    Ok(data) => json!({ "op": "http-response", "tabId": req.tab_id, "ok": true, "data": data }),
-                    Err(err) => json!({ "op": "http-response", "tabId": req.tab_id, "ok": false, "error": err.to_string() }),
+                    Ok(data) => {
+                        if let Some(status) = data.get("status").and_then(Value::as_u64).map(|s| s as u16) {
+                            self.last_http_status = Some(status);
+                            set_http_tab_badge_for_status(self, status);
+                        }
+                        json!({ "op": "http-response", "tabId": req.tab_id, "ok": true, "data": data })
+                    }
+                    Err(err) => {
+                        self.last_http_status = None;
+                        set_http_tab_badge_error(self);
+                        json!({ "op": "http-response", "tabId": req.tab_id, "ok": false, "error": err.to_string() })
+                    }
                 };
                 let _ = host::reveal_view(VIEW);
                 let _ = host::post_view_message(VIEW, &payload.to_string());
@@ -1106,7 +1244,9 @@ impl Views for Toolset {
                             };
                             let _ = host::post_tab_message(VIEW_WEB_TAB, &tm.key, &reply.to_string());
                         }
-                        _ => {}
+                        _ => {
+                            let _ = handle_view_host_op(&msg);
+                        }
                     }
                 }
             } else if let Some(vis) = event.tab_visibility() {
@@ -1193,7 +1333,9 @@ impl Views for Toolset {
                 };
                 let _ = host::post_view_message(view, &reply.to_string());
             }
-            _ => {}
+            _ => {
+                let _ = handle_view_host_op(&msg);
+            }
         }
         Ok(())
     }
@@ -2009,7 +2151,21 @@ pub fn handle_rpc(plugin: &mut Toolset, method: &str, params: &Value, ctx: &Invo
             plugin.active_http = Some(req.clone());
             let (clean, _) = storage::sanitize_http_active(&req);
             storage::save_json(storage::KEY_HTTP_ACTIVE, &clean)?;
-            extra_tools::execute_http_request(&req)
+            set_http_tab_badge_pending(plugin);
+            match extra_tools::execute_http_request(&req) {
+                Ok(data) => {
+                    if let Some(status) = data.get("status").and_then(Value::as_u64).map(|s| s as u16) {
+                        plugin.last_http_status = Some(status);
+                        set_http_tab_badge_for_status(plugin, status);
+                    }
+                    Ok(data)
+                }
+                Err(err) => {
+                    plugin.last_http_status = None;
+                    set_http_tab_badge_error(plugin);
+                    Err(err)
+                }
+            }
         }
         "http.sendStream" => {
             let req: storage::HttpActiveRequest = serde_json::from_value(params.clone())
@@ -2017,7 +2173,21 @@ pub fn handle_rpc(plugin: &mut Toolset, method: &str, params: &Value, ctx: &Invo
             plugin.active_http = Some(req.clone());
             let (clean, _) = storage::sanitize_http_active(&req);
             storage::save_json(storage::KEY_HTTP_ACTIVE, &clean)?;
-            extra_tools::execute_http_request_stream(&req, &req.tab_id)
+            set_http_tab_badge_pending(plugin);
+            match extra_tools::execute_http_request_stream(&req, &req.tab_id) {
+                Ok(data) => {
+                    if let Some(status) = data.get("status").and_then(Value::as_u64).map(|s| s as u16) {
+                        plugin.last_http_status = Some(status);
+                        set_http_tab_badge_for_status(plugin, status);
+                    }
+                    Ok(data)
+                }
+                Err(err) => {
+                    plugin.last_http_status = None;
+                    set_http_tab_badge_error(plugin);
+                    Err(err)
+                }
+            }
         }
 
         // --- TOTP, Certs, CSV/Table, Text Convert, Mock & WebSocket (v0.4.0) ---
@@ -3719,5 +3889,95 @@ mod tests {
                 .web_tab_badge_texts()
                 .contains_key(&(VIEW_WEB_TAB.to_owned(), "tool:pomodoro".to_owned()))
         );
+    }
+
+    #[test]
+    fn api_124_pomodoro_finish_reveal_http_badge_and_open_file_diff_at() {
+        let host = MockHost::install().with_capabilities(&[
+            "editor.read",
+            "editor.write",
+            "clipboard",
+            "storage",
+            "events",
+            "net:ask",
+            "net:api.example.com",
+        ]);
+        host.set_setting("pomodoroRevealDialogOnFinish", "true");
+        let mut plugin = Toolset::default();
+        plugin.activate(&host.context("ruyimg.toolset")).unwrap();
+        let inv = host.invocation();
+
+        // 1. Pomodoro completion reveals the modeless workbench dialog when enabled.
+        plugin.run_command("pomodoro-toggle", &inv, None).unwrap();
+        let mut expired = storage::load_pomodoro();
+        expired.end_epoch_ms = Some(chrono::Utc::now().timestamp_millis() - 1000);
+        storage::save_json(storage::KEY_POMODORO, &expired).unwrap();
+        plugin.handle_events(&[Event::Timer(POMODORO_TIMER_ID.into())], &inv);
+        assert!(host.revealed_views().iter().any(|v| v == VIEW_MODAL_DIALOG));
+
+        // 2. HTTP Client WebTab displays response status pill (200 / 500).
+        plugin.run_command("open-in-tab", &inv, Some("http-client")).unwrap();
+        host.on_fetch(|_| {
+            Ok(openidea_plugin::HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: b"{\"ok\":true}".to_vec(),
+            })
+        });
+        let rpc_req = json!({
+            "op": "rpc",
+            "id": 1,
+            "method": "http.send",
+            "params": {
+                "tabId": "t1",
+                "method": "GET",
+                "url": "https://api.example.com/health",
+                "headers": [],
+                "body": null
+            }
+        })
+        .to_string();
+        plugin
+            .handle(VIEW_WEB_TAB, ViewEvent::from_tab_message("tool:http-client", &rpc_req), &inv)
+            .unwrap();
+        assert_eq!(
+            host.web_tab_badge_texts()
+                .get(&(VIEW_WEB_TAB.to_owned(), "tool:http-client".to_owned()))
+                .map(String::as_str),
+            Some("2xx")
+        );
+
+        host.on_fetch(|_| {
+            Ok(openidea_plugin::HttpResponse {
+                status: 500,
+                headers: vec![],
+                body: b"err".to_vec(),
+            })
+        });
+        plugin
+            .handle(VIEW_WEB_TAB, ViewEvent::from_tab_message("tool:http-client", &rpc_req), &inv)
+            .unwrap();
+        assert_eq!(
+            host.web_tab_badge_texts()
+                .get(&(VIEW_WEB_TAB.to_owned(), "tool:http-client".to_owned()))
+                .map(String::as_str),
+            Some("5xx")
+        );
+
+        // 3. open-diff with line & side uses host::open_file_diff_at.
+        let diff_msg = json!({
+            "op": "open-diff",
+            "left": "a=1\nb=2\n",
+            "right": "a=1\nb=3\n",
+            "fileName": "config-diff.properties",
+            "line": 1,
+            "side": "right"
+        })
+        .to_string();
+        plugin
+            .handle(VIEW_WEB_TAB, ViewEvent::from_tab_message("tool:http-client", &diff_msg), &inv)
+            .unwrap();
+        assert_eq!(host.opened_diffs().len(), 1);
+        assert_eq!(host.opened_diff_positions(), vec![(0, 1, ReviewSide::Right)]);
     }
 }

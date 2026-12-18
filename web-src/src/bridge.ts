@@ -185,6 +185,8 @@ export class BridgeClient {
     rightLabel?: string;
     title?: string;
     fileName?: string;
+    line?: number;
+    side?: "left" | "right";
   }): void {
     this.postFn(JSON.stringify({ op: "open-diff", ...opts }));
   }

@@ -84,6 +84,12 @@
       "step": 5,
       "default": 15
     },
+    "pomodoroRevealDialogOnFinish": {
+      "type": "boolean",
+      "title": "Reveal floating workbench dialog when Pomodoro completes",
+      "description": "Automatically show the modeless Toolset Workbench dialog without stealing focus when a Pomodoro focus or break timer finishes.",
+      "default": false
+    },
     "restoreLastTabs": {
       "type": "boolean",
       "title": "Restore open tool tabs",
