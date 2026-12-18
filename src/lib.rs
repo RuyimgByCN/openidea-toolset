@@ -19,7 +19,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use openidea_plugin::search::{SearchItem, SearchPage, SearchProvider, SearchTarget};
 use openidea_plugin::text::{offset, position};
-use openidea_plugin::views::{Body, TabPlacement, View, ViewEvent, Viewport, Views, WebTab};
+use openidea_plugin::views::{Body, TabBadge, TabPlacement, View, ViewEvent, Viewport, Views, WebTab};
 use openidea_plugin::{
     Context, DatabaseTableRef, DecorationColors, Error, Event, EventKind, FileDialog, FileFilter, Invocation,
     NotificationLevel, PickItem, Plugin, Range, RunAnything, RunAnythingItem, StatusItem, StatusMenuEntry,
@@ -251,6 +251,63 @@ fn sync_pomodoro_schedule(pomo: &storage::PomodoroState) {
     }
 }
 
+fn sync_web_tab_badges(plugin: &Toolset) {
+    if plugin.open_web_tabs.is_empty() {
+        return;
+    }
+    if plugin.open_web_tabs.contains("tool:pomodoro") {
+        let pomo = storage::load_pomodoro();
+        if pomo.running {
+            let mins = pomo.remaining_seconds.div_ceil(60).max(1);
+            let label = if mins > 99 { "99+".to_owned() } else { format!("{mins}m") };
+            let tone = if pomo.phase == "focus" {
+                TabBadge::Warning
+            } else {
+                TabBadge::Success
+            };
+            let mm = pomo.remaining_seconds / 60;
+            let ss = pomo.remaining_seconds % 60;
+            let tooltip = format!("Pomodoro ({}) — {mm:02}:{ss:02}", pomo.phase);
+            let _ = host::set_web_tab_badge(
+                VIEW_WEB_TAB,
+                "tool:pomodoro",
+                tone,
+                Some(&label),
+                Some(&tooltip),
+            );
+        } else {
+            let _ = host::set_web_tab_badge(
+                VIEW_WEB_TAB,
+                "tool:pomodoro",
+                TabBadge::None,
+                None,
+                None,
+            );
+        }
+    }
+    if plugin.open_web_tabs.contains("tool:websocket") {
+        if !plugin.ws_conns.is_empty() {
+            let count = plugin.ws_conns.len().to_string();
+            let tooltip = format!("{} active WebSocket connection(s)", plugin.ws_conns.len());
+            let _ = host::set_web_tab_badge(
+                VIEW_WEB_TAB,
+                "tool:websocket",
+                TabBadge::Success,
+                Some(&count),
+                Some(&tooltip),
+            );
+        } else {
+            let _ = host::set_web_tab_badge(
+                VIEW_WEB_TAB,
+                "tool:websocket",
+                TabBadge::None,
+                None,
+                None,
+            );
+        }
+    }
+}
+
 fn broadcast_all_views(plugin: &Toolset, msg: &str) {
     let _ = host::post_view_message(VIEW, msg);
     let _ = host::post_view_message(VIEW_MODAL_DIALOG, msg);
@@ -330,6 +387,7 @@ fn toggle_or_reset_pomodoro(plugin: &Toolset, reset: bool) -> Result<storage::Po
     storage::save_json(storage::KEY_POMODORO, &pomo)?;
     sync_pomodoro_schedule(&pomo);
     refresh_status_menu();
+    sync_web_tab_badges(plugin);
     broadcast_all_views(plugin, &json!({ "op": "pomodoro-sync", "locale": effective_locale(), "pomodoro": pomo }).to_string());
     Ok(pomo)
 }
@@ -389,6 +447,7 @@ fn handle_pomodoro_timer_tick(plugin: &Toolset) {
         sync_pomodoro_schedule(&pomo);
     }
     refresh_status_menu();
+    sync_web_tab_badges(plugin);
     broadcast_all_views(plugin, &json!({ "op": "pomodoro-sync", "locale": effective_locale(), "pomodoro": pomo }).to_string());
 }
 
@@ -450,6 +509,7 @@ impl Plugin for Toolset {
                         };
                         if closed {
                             self.ws_conns.remove(&tid);
+                            sync_web_tab_badges(self);
                         }
                         let msg = json!({
                             "op": "ws-event",
@@ -482,6 +542,7 @@ impl Plugin for Toolset {
                 }
                 Event::ProjectClosed(_) => {
                     self.ws_conns.clear();
+                    sync_web_tab_badges(self);
                     self.active_http = None;
                     self.active_ws = None;
                     host::cancel_schedule(POMODORO_TIMER_ID);
@@ -880,6 +941,7 @@ impl Toolset {
         wt.placement = TabPlacement::BesideRight;
         wt.params = Some(json!({ "toolId": pending.tool_id }).to_string());
         host::open_web_tab(&wt)?;
+        sync_web_tab_badges(self);
         let _ = host::post_tab_message(
             VIEW_WEB_TAB,
             &key,
@@ -1427,6 +1489,7 @@ fn connect_ws_tab(plugin: &mut Toolset, ctx: &Invocation, cfg: storage::WsActive
     };
     let ws = host::WebSocket::connect(&project, &req)?;
     plugin.ws_conns.insert(cfg.tab_id, ws);
+    sync_web_tab_badges(plugin);
     Ok(())
 }
 
@@ -2090,6 +2153,7 @@ pub fn handle_rpc(plugin: &mut Toolset, method: &str, params: &Value, ctx: &Invo
             let tab_id = p_str(params, "tabId");
             if let Some(ws) = plugin.ws_conns.remove(tab_id) {
                 let _ = ws.close();
+                sync_web_tab_badges(plugin);
             }
             Ok(json!({ "connected": false }))
         }
@@ -2194,6 +2258,7 @@ pub fn handle_rpc(plugin: &mut Toolset, method: &str, params: &Value, ctx: &Invo
             storage::save_json(storage::KEY_POMODORO, &pomo)?;
             sync_pomodoro_schedule(&pomo);
             refresh_status_menu();
+            sync_web_tab_badges(plugin);
             let _ = host::post_view_message(
                 VIEW_POMODORO_OVERLAY,
                 &json!({ "op": "pomodoro-sync", "locale": effective_locale(), "pomodoro": pomo }).to_string(),
@@ -3618,5 +3683,41 @@ mod tests {
         host.set_clipboard(None, None);
         assert!(plugin.run_command("format-clipboard-json", &host.invocation(), None).is_err());
         assert!(!host.message_calls().is_empty());
+    }
+
+    #[test]
+    fn api_124_modeless_dialog_and_web_tab_badges() {
+        let manifest = include_str!("../plugin.toml");
+        assert!(
+            manifest.contains("id = \"toolset-modal\"") && manifest.contains("modeless = true"),
+            "toolset-modal dialog must declare modeless = true"
+        );
+
+        let host = MockHost::install().with_capabilities(&[
+            "editor.read",
+            "editor.write",
+            "clipboard",
+            "storage",
+            "events",
+        ]);
+        let mut plugin = Toolset::default();
+        plugin.activate(&host.context("ruyimg.toolset")).unwrap();
+        let inv = host.invocation();
+
+        // Pomodoro WebTab shows remaining minutes pill while running and clears on reset.
+        plugin.run_command("open-in-tab", &inv, Some("pomodoro")).unwrap();
+        plugin.run_command("pomodoro-toggle", &inv, None).unwrap();
+        assert_eq!(
+            host.web_tab_badge_texts()
+                .get(&(VIEW_WEB_TAB.to_owned(), "tool:pomodoro".to_owned()))
+                .map(String::as_str),
+            Some("25m")
+        );
+        plugin.run_command("pomodoro-reset", &inv, None).unwrap();
+        assert!(
+            !host
+                .web_tab_badge_texts()
+                .contains_key(&(VIEW_WEB_TAB.to_owned(), "tool:pomodoro".to_owned()))
+        );
     }
 }

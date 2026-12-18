@@ -11,7 +11,7 @@ change-notes = "0.7.2 — OpenIDEA v0.1.60 (API 1.23): adds `toolset-tab` WebTab
 categories = ["tools"]
 icon = "icons/toolset.svg"
 icon-dark = "icons/toolset_dark.svg"
-engines.openidea = "^1.23"
+engines.openidea = "^1.24"
 wasm = "dist/plugin.wasm"
 activation = [
   "on-view:toolset",
@@ -62,6 +62,7 @@ title = "Toolset Workbench"
 web = "web/index.html"
 width = 880
 height = 620
+modeless = true
 
 [[contributes.webTabs]]
 id = "toolset-tab"
