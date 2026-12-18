@@ -1,9 +1,10 @@
 use base64::Engine as _;
-use base64::engine::general_purpose::{STANDARD, URL_SAFE, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
 use chrono::{DateTime, Duration, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use openidea_plugin::Error;
 use serde::Serialize;
+use serde_json::{Value, json};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 #[derive(Serialize)]
@@ -58,6 +59,42 @@ pub fn convert_timestamp(input: &str, tz_name: &str, pattern: &str, unit_hint: &
         timezone: tz.name().to_owned(),
         weekday: local.format("%A").to_string(),
     })
+}
+
+pub fn convert_timestamps_batch(
+    input: &str,
+    tz_name: &str,
+    pattern: &str,
+    unit_hint: &str,
+    offset_seconds: i64,
+) -> Result<Vec<Value>, Error> {
+    let _tz: Tz = tz_name
+        .parse()
+        .map_err(|_| Error::Invalid(format!("Unknown timezone {tz_name:?}")))?;
+    let mut results = Vec::new();
+    for raw_line in input.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        match convert_timestamp(line, tz_name, pattern, unit_hint, offset_seconds) {
+            Ok(info) => results.push(json!({
+                "input": line,
+                "ok": true,
+                "localFormatted": info.local_formatted,
+                "isoUtc": info.iso_utc,
+                "seconds": info.seconds,
+                "milliseconds": info.milliseconds,
+                "weekday": info.weekday,
+            })),
+            Err(err) => results.push(json!({
+                "input": line,
+                "ok": false,
+                "error": err.to_string(),
+            })),
+        }
+    }
+    Ok(results)
 }
 
 fn epoch_to_utc(num: i128, hint: &str) -> Result<DateTime<Utc>, Error> {
@@ -237,12 +274,30 @@ fn decode_binary_bits(input: &str) -> Result<String, Error> {
 fn decode_b64(input: &str, url_safe: bool) -> Result<String, Error> {
     let clean: String = input.chars().filter(|c| !c.is_whitespace()).collect();
     let bytes = if url_safe {
-        URL_SAFE_NO_PAD.decode(&clean).or_else(|_| URL_SAFE.decode(&clean))
+        URL_SAFE_NO_PAD
+            .decode(&clean)
+            .or_else(|_| URL_SAFE.decode(&clean))
+            .or_else(|_| STANDARD.decode(&clean))
+            .or_else(|_| STANDARD_NO_PAD.decode(&clean))
     } else {
-        STANDARD.decode(&clean).or_else(|_| URL_SAFE_NO_PAD.decode(&clean))
+        STANDARD
+            .decode(&clean)
+            .or_else(|_| STANDARD_NO_PAD.decode(&clean))
+            .or_else(|_| URL_SAFE_NO_PAD.decode(&clean))
+            .or_else(|_| URL_SAFE.decode(&clean))
     }
     .map_err(|e| Error::Invalid(format!("Invalid Base64: {e}")))?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    match String::from_utf8(bytes) {
+        Ok(text) => Ok(text),
+        Err(err) => {
+            let raw = err.into_bytes();
+            let mut lines = Vec::with_capacity(raw.len().div_ceil(16));
+            for chunk in raw.chunks(16) {
+                lines.push(chunk.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" "));
+            }
+            Ok(format!("[Non-UTF-8 binary: {} bytes]\n{}", raw.len(), lines.join("\n")))
+        }
+    }
 }
 
 pub fn url_encode(s: &str) -> String {
@@ -448,6 +503,10 @@ pub struct ColorResult {
     pub hsl: String,
     pub hsv: String,
     pub cmyk: String,
+    pub java_color: String,
+    pub android_color: String,
+    pub luminance: f64,
+    pub suggested_text_color: String,
     pub contrast_white: f64,
     pub contrast_black: f64,
 }
@@ -494,12 +553,15 @@ fn parse_color(input: &str) -> Result<(u8, u8, u8, f64), Error> {
             return Ok((r, g, b, 1.0));
         }
     }
-    if s.len() == 6 || s.len() == 3 || s.len() == 8 {
+    if let Some((r, g, b)) = parse_css_named_color(&lower) {
+        return Ok((r, g, b, 1.0));
+    }
+    if matches!(s.len(), 3 | 4 | 6 | 8) {
         if let Ok(c) = parse_hex_color(s) {
             return Ok(c);
         }
     }
-    Err(Error::Invalid("Unsupported color format (use #HEX, rgb(...), rgba(...), or hsl(...))".into()))
+    Err(Error::Invalid("Unsupported color format (use #HEX, #RGBA, rgb(...), rgba(...), hsl(...), or CSS color name)".into()))
 }
 
 fn parse_u8(s: &str) -> Result<u8, Error> {
@@ -507,14 +569,21 @@ fn parse_u8(s: &str) -> Result<u8, Error> {
 }
 
 fn parse_hex_color(hex: &str) -> Result<(u8, u8, u8, f64), Error> {
+    if !hex.is_ascii() {
+        return Err(Error::Invalid("Invalid hex color".into()));
+    }
+    let dup = |c: u8| -> Result<u8, Error> {
+        let v = hex_val(c).ok_or_else(|| Error::Invalid("Invalid hex color".into()))?;
+        Ok((v << 4) | v)
+    };
     match hex.len() {
         3 => {
             let b = hex.as_bytes();
-            let dup = |c: u8| -> Result<u8, Error> {
-                let v = hex_val(c).ok_or_else(|| Error::Invalid("Invalid hex color".into()))?;
-                Ok((v << 4) | v)
-            };
             Ok((dup(b[0])?, dup(b[1])?, dup(b[2])?, 1.0))
+        }
+        4 => {
+            let b = hex.as_bytes();
+            Ok((dup(b[0])?, dup(b[1])?, dup(b[2])?, dup(b[3])? as f64 / 255.0))
         }
         6 => Ok((
             u8::from_str_radix(&hex[0..2], 16).map_err(|_| Error::Invalid("Invalid hex color".into()))?,
@@ -528,7 +597,154 @@ fn parse_hex_color(hex: &str) -> Result<(u8, u8, u8, f64), Error> {
             u8::from_str_radix(&hex[4..6], 16).map_err(|_| Error::Invalid("Invalid hex color".into()))?,
             u8::from_str_radix(&hex[6..8], 16).map_err(|_| Error::Invalid("Invalid hex color".into()))? as f64 / 255.0,
         )),
-        _ => Err(Error::Invalid("Hex color must have 3, 6, or 8 digits".into())),
+        _ => Err(Error::Invalid("Hex color must have 3, 4, 6, or 8 digits".into())),
+    }
+}
+
+fn parse_css_named_color(name: &str) -> Option<(u8, u8, u8)> {
+    match name {
+        "aliceblue" => Some((240, 248, 255)),
+        "antiquewhite" => Some((250, 235, 215)),
+        "aqua" => Some((0, 255, 255)),
+        "aquamarine" => Some((127, 255, 212)),
+        "azure" => Some((240, 255, 255)),
+        "beige" => Some((245, 245, 220)),
+        "bisque" => Some((255, 228, 196)),
+        "black" => Some((0, 0, 0)),
+        "blanchedalmond" => Some((255, 235, 205)),
+        "blue" => Some((0, 0, 255)),
+        "blueviolet" => Some((138, 43, 226)),
+        "brown" => Some((165, 42, 42)),
+        "burlywood" => Some((222, 184, 135)),
+        "cadetblue" => Some((95, 158, 160)),
+        "chartreuse" => Some((127, 255, 0)),
+        "chocolate" => Some((210, 105, 30)),
+        "coral" => Some((255, 127, 80)),
+        "cornflowerblue" => Some((100, 149, 237)),
+        "cornsilk" => Some((255, 248, 220)),
+        "crimson" => Some((220, 20, 60)),
+        "cyan" => Some((0, 255, 255)),
+        "darkblue" => Some((0, 0, 139)),
+        "darkcyan" => Some((0, 139, 139)),
+        "darkgoldenrod" => Some((184, 134, 11)),
+        "darkgray" | "darkgrey" => Some((169, 169, 169)),
+        "darkgreen" => Some((0, 100, 0)),
+        "darkkhaki" => Some((189, 183, 107)),
+        "darkmagenta" => Some((139, 0, 139)),
+        "darkolivegreen" => Some((85, 107, 47)),
+        "darkorange" => Some((255, 140, 0)),
+        "darkorchid" => Some((153, 50, 204)),
+        "darkred" => Some((139, 0, 0)),
+        "darksalmon" => Some((233, 150, 122)),
+        "darkseagreen" => Some((143, 188, 143)),
+        "darkslateblue" => Some((72, 61, 139)),
+        "darkslategray" | "darkslategrey" => Some((47, 79, 79)),
+        "darkturquoise" => Some((0, 206, 209)),
+        "darkviolet" => Some((148, 0, 211)),
+        "deeppink" => Some((255, 20, 147)),
+        "deepskyblue" => Some((0, 191, 255)),
+        "dimgray" | "dimgrey" => Some((105, 105, 105)),
+        "dodgerblue" => Some((30, 144, 255)),
+        "firebrick" => Some((178, 34, 34)),
+        "floralwhite" => Some((255, 250, 240)),
+        "forestgreen" => Some((34, 139, 34)),
+        "fuchsia" => Some((255, 0, 255)),
+        "gainsboro" => Some((220, 220, 220)),
+        "ghostwhite" => Some((248, 248, 255)),
+        "gold" => Some((255, 215, 0)),
+        "goldenrod" => Some((218, 165, 32)),
+        "gray" | "grey" => Some((128, 128, 128)),
+        "green" => Some((0, 128, 0)),
+        "greenyellow" => Some((173, 255, 47)),
+        "honeydew" => Some((240, 255, 240)),
+        "hotpink" => Some((255, 105, 180)),
+        "indianred" => Some((205, 92, 92)),
+        "indigo" => Some((75, 0, 130)),
+        "ivory" => Some((255, 255, 240)),
+        "khaki" => Some((240, 230, 140)),
+        "lavender" => Some((230, 230, 250)),
+        "lavenderblush" => Some((255, 240, 245)),
+        "lawngreen" => Some((124, 252, 0)),
+        "lemonchiffon" => Some((255, 250, 205)),
+        "lightblue" => Some((173, 216, 230)),
+        "lightcoral" => Some((240, 128, 128)),
+        "lightcyan" => Some((224, 255, 255)),
+        "lightgoldenrodyellow" => Some((250, 250, 210)),
+        "lightgray" | "lightgrey" => Some((211, 211, 211)),
+        "lightgreen" => Some((144, 238, 144)),
+        "lightpink" => Some((255, 182, 193)),
+        "lightsalmon" => Some((255, 160, 122)),
+        "lightseagreen" => Some((32, 178, 170)),
+        "lightskyblue" => Some((135, 206, 250)),
+        "lightslategray" | "lightslategrey" => Some((119, 136, 153)),
+        "lightsteelblue" => Some((176, 196, 222)),
+        "lightyellow" => Some((255, 255, 224)),
+        "lime" => Some((0, 255, 0)),
+        "limegreen" => Some((50, 205, 50)),
+        "linen" => Some((250, 240, 230)),
+        "magenta" => Some((255, 0, 255)),
+        "maroon" => Some((128, 0, 0)),
+        "mediumaquamarine" => Some((102, 205, 170)),
+        "mediumblue" => Some((0, 0, 205)),
+        "mediumorchid" => Some((186, 85, 211)),
+        "mediumpurple" => Some((147, 112, 219)),
+        "mediumseagreen" => Some((60, 179, 113)),
+        "mediumslateblue" => Some((123, 104, 238)),
+        "mediumspringgreen" => Some((0, 250, 154)),
+        "mediumturquoise" => Some((72, 209, 204)),
+        "mediumvioletred" => Some((199, 21, 133)),
+        "midnightblue" => Some((25, 25, 112)),
+        "mintcream" => Some((245, 255, 250)),
+        "mistyrose" => Some((255, 228, 225)),
+        "moccasin" => Some((255, 228, 181)),
+        "navajowhite" => Some((255, 222, 173)),
+        "navy" => Some((0, 0, 128)),
+        "oldlace" => Some((253, 245, 230)),
+        "olive" => Some((128, 128, 0)),
+        "olivedrab" => Some((107, 142, 35)),
+        "orange" => Some((255, 165, 0)),
+        "orangered" => Some((255, 69, 0)),
+        "orchid" => Some((218, 112, 214)),
+        "palegoldenrod" => Some((238, 232, 170)),
+        "palegreen" => Some((152, 251, 152)),
+        "paleturquoise" => Some((175, 238, 238)),
+        "palevioletred" => Some((219, 112, 147)),
+        "papayawhip" => Some((255, 239, 213)),
+        "peachpuff" => Some((255, 218, 185)),
+        "peru" => Some((205, 133, 63)),
+        "pink" => Some((255, 192, 203)),
+        "plum" => Some((221, 160, 221)),
+        "powderblue" => Some((176, 224, 230)),
+        "purple" => Some((128, 0, 128)),
+        "rebeccapurple" => Some((102, 51, 153)),
+        "red" => Some((255, 0, 0)),
+        "rosybrown" => Some((188, 143, 143)),
+        "royalblue" => Some((65, 105, 225)),
+        "saddlebrown" => Some((139, 69, 19)),
+        "salmon" => Some((250, 128, 114)),
+        "sandybrown" => Some((244, 164, 96)),
+        "seagreen" => Some((46, 139, 87)),
+        "seashell" => Some((255, 245, 238)),
+        "sienna" => Some((160, 82, 45)),
+        "silver" => Some((192, 192, 192)),
+        "skyblue" => Some((135, 206, 235)),
+        "slateblue" => Some((106, 90, 205)),
+        "slategray" | "slategrey" => Some((112, 128, 144)),
+        "snow" => Some((255, 250, 250)),
+        "springgreen" => Some((0, 255, 127)),
+        "steelblue" => Some((70, 130, 180)),
+        "tan" => Some((210, 180, 140)),
+        "teal" => Some((0, 128, 128)),
+        "thistle" => Some((216, 191, 216)),
+        "tomato" => Some((255, 99, 71)),
+        "turquoise" => Some((64, 224, 208)),
+        "violet" => Some((238, 130, 238)),
+        "wheat" => Some((245, 222, 179)),
+        "white" => Some((255, 255, 255)),
+        "whitesmoke" => Some((245, 245, 245)),
+        "yellow" => Some((255, 255, 0)),
+        "yellowgreen" => Some((154, 205, 50)),
+        _ => None,
     }
 }
 
@@ -581,6 +797,15 @@ fn build_color(r: u8, g: u8, b: u8, a: f64) -> ColorResult {
         ((1.0 - rf - k) / (1.0 - k), (1.0 - gf - k) / (1.0 - k), (1.0 - bf - k) / (1.0 - k))
     };
     let a_byte = (a * 255.0).round() as u8;
+    let cw = contrast_ratio((r, g, b), (255, 255, 255));
+    let cb = contrast_ratio((r, g, b), (0, 0, 0));
+    let lum = (rel_luminance((r, g, b)) * 10000.0).round() / 10000.0;
+    let java_color = if a_byte == 255 {
+        format!("new Color({r}, {g}, {b})")
+    } else {
+        format!("new Color({r}, {g}, {b}, {a_byte})")
+    };
+    let android_color = format!("Color.parseColor(\"#{a_byte:02X}{r:02X}{g:02X}{b:02X}\") / 0x{a_byte:02X}{r:02X}{g:02X}{b:02X}");
     ColorResult {
         r,
         g,
@@ -593,8 +818,12 @@ fn build_color(r: u8, g: u8, b: u8, a: f64) -> ColorResult {
         hsl: format!("hsl({:.0}, {:.0}%, {:.0}%)", h.round(), s_hsl * 100.0, l * 100.0),
         hsv: format!("hsv({:.0}, {:.0}%, {:.0}%)", h.round(), s_hsv * 100.0, max * 100.0),
         cmyk: format!("cmyk({:.0}%, {:.0}%, {:.0}%, {:.0}%)", c * 100.0, m * 100.0, y * 100.0, k * 100.0),
-        contrast_white: contrast_ratio((r, g, b), (255, 255, 255)),
-        contrast_black: contrast_ratio((r, g, b), (0, 0, 0)),
+        java_color,
+        android_color,
+        luminance: lum,
+        suggested_text_color: if cb >= cw { "#000000".into() } else { "#FFFFFF".into() },
+        contrast_white: cw,
+        contrast_black: cb,
     }
 }
 

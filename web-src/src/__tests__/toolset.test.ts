@@ -22,12 +22,22 @@ import { stripUrlPassword as stripUrlPasswordDirect } from "../utils/urlSanitize
 import { formatSvg, inspectSvg, minifySvg, svgToJsx } from "../utils/svgTools";
 import { expandTemplate } from "../utils/templateExpander";
 import { convertUnits, formatDurationBreakdown } from "../utils/units";
+import { generateDtoVo, generateSetterBuilder, pojoToJson } from "../utils/javaCodegen";
+import { sqlToMybatisMapper } from "../utils/sqlMapper";
+import { hanziToPinyinInitials, repairMojibake } from "../utils/cnTextTools";
+import { validateAndMaskBatch, validateAndMaskLine } from "../utils/cnIdValidator";
+import {
+  analyzeJsonFoldLines,
+  collapseBlocksFromDepth,
+  computeVisibleJsonRows,
+  extractBlockText,
+} from "../utils/jsonFold";
 
 describe("registry parity with Rust catalog", () => {
-  it("contains all 55 unique tools matching src/catalog.rs categories and ids", () => {
-    expect(TOOL_REGISTRY).toHaveLength(55);
+  it("contains all 58 unique tools matching src/catalog.rs categories and ids", () => {
+    expect(TOOL_REGISTRY).toHaveLength(58);
     const ids = new Set(TOOL_REGISTRY.map((t) => t.id));
-    expect(ids.size).toBe(55);
+    expect(ids.size).toBe(58);
 
     const validCats = new Set(CATEGORIES.map((c) => c.id).filter((id) => id !== "all"));
     for (const t of TOOL_REGISTRY) {
@@ -36,7 +46,7 @@ describe("registry parity with Rust catalog", () => {
 
     const catalogRs = fs.readFileSync(path.resolve(import.meta.dirname, "../../../src/catalog.rs"), "utf8");
     const rustMatches = [...catalogRs.matchAll(/ToolMeta\s*\{[\s\S]*?id:\s*"([^"]+)"[\s\S]*?category:\s*"([^"]+)"/g)];
-    expect(rustMatches).toHaveLength(55);
+    expect(rustMatches).toHaveLength(58);
     const rustCatById = new Map(rustMatches.map((m) => [m[1], m[2]]));
     expect(new Set(rustCatById.keys())).toEqual(ids);
     for (const t of TOOL_REGISTRY) {
@@ -79,6 +89,14 @@ describe("registry parity with Rust catalog", () => {
     expect(searchTools("protobuf")[0]?.id).toBe("protobuf-wire");
     expect(searchTools("svg-studio")[0]?.id).toBe("svg-studio");
     expect(searchTools("jsx")[0]?.id).toBe("svg-studio");
+    expect(searchTools("setter")[0]?.id).toBe("java-bean-gen");
+    expect(searchTools("dto").map((t) => t.id)).toContain("java-bean-gen");
+    expect(searchTools("mojibake")[0]?.id).toBe("cn-text-tools");
+    expect(searchTools("pinyin")[0]?.id).toBe("cn-text-tools");
+    expect(searchTools("shenfenzheng")[0]?.id).toBe("cn-id-validator");
+    expect(searchTools("luhn")[0]?.id).toBe("cn-id-validator");
+    expect(searchTools("uscc")[0]?.id).toBe("cn-id-validator");
+    expect(searchTools("mapper").map((t) => t.id)).toContain("sql-toolkit");
   });
 });
 
@@ -174,9 +192,9 @@ describe("Localization, manifest placement, and language setting", () => {
     expect(tx("en-US", "Copy", "复制")).toBe("Copy");
   });
 
-  it("declares secondary = true (Right Bottom), events capability, and version 0.7.1 in plugin.toml", () => {
+  it("declares secondary = true (Right Bottom), events capability, and semver version in plugin.toml", () => {
     const manifest = fs.readFileSync(path.resolve(import.meta.dirname, "../../../plugin.toml"), "utf8");
-    expect(manifest).toMatch(/version\s*=\s*"0\.7\.\d+"/);
+    expect(manifest).toMatch(/version\s*=\s*"0\.\d+\.\d+"/);
     expect(manifest).toMatch(/location\s*=\s*"right"\s*\nsecondary\s*=\s*true/);
     expect(manifest).toContain('"events"');
     expect(manifest).toContain('"on-event:websocket-ready"');
@@ -582,5 +600,258 @@ describe("v0.6.0 IDEA Toolset 2026.4.1 upgrades & 5 new tools", () => {
     expect(parsed.at).toEqual({ line: 1, side: "left" });
     expect("line" in parsed).toBe(false);
     expect("side" in parsed).toBe(false);
+  });
+});
+
+describe("EveryTools parity utilities", () => {
+  it("converts Java POJO / nested classes to JSON and generates Setter/Builder/DTO-VO code", () => {
+    const javaSrc = `
+      public class OrderDto {
+        @JsonProperty("order_id")
+        private Long orderId;
+        private boolean paid;
+        private List<String> tags;
+        private Customer customer;
+        public static class Customer {
+          private String fullName;
+          private OrderDto cycleRef;
+        }
+      }
+    `;
+    const sampleJson = JSON.parse(pojoToJson(javaSrc, { fillSample: false })) as Record<string, unknown>;
+    expect(sampleJson.order_id).toBe(0);
+    expect(sampleJson.paid).toBe(false);
+    expect(sampleJson.tags).toEqual([]);
+    expect((sampleJson.customer as Record<string, unknown>).fullName).toBe("");
+    // Cycle reference does not stack overflow
+    expect((sampleJson.customer as Record<string, unknown>).cycleRef).toEqual({});
+
+    const setter = generateSetterBuilder(javaSrc, {
+      style: "setter",
+      targetVar: "vo",
+      sourceVar: "dto",
+      nullCheck: true,
+    });
+    expect(setter).toContain("if (dto.getOrderId() != null)");
+    expect(setter).toContain("vo.setPaid(dto.isPaid());");
+
+    const builder = generateSetterBuilder(javaSrc, {
+      style: "builder",
+      targetVar: "vo",
+      sourceVar: "dto",
+      nullCheck: true,
+    });
+    expect(builder).toContain("OrderDto.OrderDtoBuilder builder = OrderDto.builder();");
+    expect(builder).toContain("if (dto.getOrderId() != null) {\n    builder.orderId(dto.getOrderId());\n}");
+    expect(builder).toContain("OrderDto vo = builder.build();");
+
+    const copy = generateSetterBuilder(javaSrc, { style: "copy", targetVar: "vo", sourceVar: "dto" });
+    expect(copy).toContain("BeanUtils.copyProperties(dto, vo);");
+
+    const dtoVo = generateDtoVo(javaSrc, {
+      renameRules: "orderId:id\ncustomer:buyer",
+      packageName: "com.acme.vo",
+      lombok: true,
+      style: "builder",
+      bidirectional: true,
+    });
+    expect(dtoVo.voClass).toContain("package com.acme.vo;");
+    expect(dtoVo.voClass).toContain("public class OrderVo {");
+    expect(dtoVo.voClass).toContain("private Long id;");
+    expect(dtoVo.converter).toContain("toOrderVo(OrderDto src)");
+    expect(dtoVo.converter).toContain("toOrderDto(OrderVo vo)");
+    expect(dtoVo.converter).toContain(".id(src.getOrderId())");
+  });
+
+  it("converts raw SQL into MyBatis Mapper XML while preserving quoted literals", () => {
+    const selectRes = sqlToMybatisMapper(
+      "SELECT id, user_name FROM users WHERE status = ? AND user_name LIKE ? AND note != 'WHERE x = ?' ORDER BY id DESC",
+      { statementId: "findUsers", resultType: "com.acme.User", dynamicTags: true, checkEmptyString: true },
+    );
+    expect(selectRes.statementType).toBe("select");
+    expect(selectRes.params).toEqual(["status", "userName"]);
+    expect(selectRes.xml).toContain('<select id="findUsers" resultType="com.acme.User">');
+    expect(selectRes.xml).toContain("<where>");
+    expect(selectRes.xml).toContain('<if test="status != null and status != \'\'">');
+    expect(selectRes.xml).toContain("#{userName}");
+    expect(selectRes.xml).toContain("note != 'WHERE x = ?'");
+
+    const updateRes = sqlToMybatisMapper(
+      "UPDATE users SET user_name = ?, active = ? WHERE id = ?",
+      { dynamicTags: true },
+    );
+    expect(updateRes.xml).toContain("<set>");
+    expect(updateRes.xml).toContain("user_name = #{userName},");
+    expect(updateRes.xml).toContain("<where>");
+    expect(updateRes.xml).toContain("id = #{id}");
+
+    const insertRes = sqlToMybatisMapper("INSERT INTO users (user_id, full_name) VALUES (?, ?)");
+    expect(insertRes.params).toEqual(["userId", "fullName"]);
+    expect(insertRes.xml).toContain("VALUES (#{userId}, #{fullName})");
+
+    const delRes = sqlToMybatisMapper("DELETE FROM users WHERE id = ?", { dynamicTags: false });
+    expect(delRes.xml).toContain("<delete id=\"deleteRecord\">");
+    expect(delRes.xml).toContain("WHERE id = #{id}");
+  });
+
+  it("repairs Chinese mojibake line-by-line and extracts GB2312 + Level-2 Pinyin initials", () => {
+    const originalZh = "测试中文乱码修复";
+    // Simulate UTF-8 bytes misread as GBK
+    const utf8Bytes = new TextEncoder().encode(originalZh);
+    const asGbk = new TextDecoder("gbk").decode(utf8Bytes);
+    // Simulate UTF-8 bytes misread as Latin-1
+    const asLatin1 = Array.from(utf8Bytes, (b) => String.fromCharCode(b)).join("");
+
+    const mixed = `${asGbk}\n干净的中文行保持原样\n${asLatin1}\n损坏行：锟斤拷`;
+    const report = repairMojibake(mixed, "auto");
+    expect(report.lines[0].status).toBe("repaired");
+    expect(report.lines[0].result).toBe(originalZh);
+    expect(report.lines[1].status).toBe("unchanged");
+    expect(report.lines[1].result).toBe("干净的中文行保持原样");
+    expect(report.lines[2].status).toBe("repaired");
+    expect(report.lines[2].result).toBe(originalZh);
+    expect(report.lines[3].status).toBe("damaged");
+
+    expect(hanziToPinyinInitials("中华人民共和国")).toBe("ZHRMGHG");
+    expect(hanziToPinyinInitials("皓屿", { uppercase: true })).toBe("HY");
+    expect(
+      hanziToPinyinInitials("测试 123", { uppercase: false, separator: "-", keepNonHanzi: false }),
+    ).toBe("c-s");
+  });
+
+  it("validates and masks CN ID (18/15->18), USCC, Luhn bank cards, and CN mobile numbers", () => {
+    const id18Ok = validateAndMaskLine("11010519491231002X");
+    expect(id18Ok.kind).toBe("idcard18");
+    expect(id18Ok.valid).toBe(true);
+    expect(id18Ok.masked).toBe("110105********002X");
+    expect(id18Ok.detailsZh).toContain("北京");
+    expect(id18Ok.detailsZh).toContain("女");
+
+    const id18BadLeap = validateAndMaskLine("110105199902290021", "idcard");
+    expect(id18BadLeap.valid).toBe(false);
+
+    const id15 = validateAndMaskLine("110105491231002");
+    expect(id15.kind).toBe("idcard15");
+    expect(id15.valid).toBe(true);
+    expect(id15.masked).toBe("110105********002X");
+
+    // Known valid USCC checksum (91110000000000000J or compute valid check)
+    // For 91310000703004097X -> let's test a valid USCC and an invalid USCC
+    const usccOk = validateAndMaskLine("91350100M000100Y43");
+    expect(usccOk.kind).toBe("uscc");
+    expect(usccOk.valid).toBe(true);
+    expect(usccOk.masked).toBe("913501**********43");
+
+    const usccBad = validateAndMaskLine("91350100M000100Y44", "uscc");
+    expect(usccBad.valid).toBe(false);
+
+    // Luhn-valid Visa test number 4111111111111111
+    const cardOk = validateAndMaskLine("4111 1111 1111 1111");
+    expect(cardOk.kind).toBe("bankcard");
+    expect(cardOk.valid).toBe(true);
+    expect(cardOk.masked).toBe("4111 **** **** 1111");
+    expect(cardOk.detailsEn).toContain("Visa");
+
+    const phoneOk = validateAndMaskLine("+86 13800138000");
+    expect(phoneOk.kind).toBe("phone");
+    expect(phoneOk.valid).toBe(true);
+    expect(phoneOk.masked).toBe("138****8000");
+    expect(phoneOk.detailsZh).toContain("中国移动");
+
+    const batch = validateAndMaskBatch("11010519491231002X\n13800138000");
+    expect(batch.items).toHaveLength(2);
+    expect(batch.maskedText).toBe("110105********002X\n138****8000");
+  });
+
+  it("analyzes formatted JSON lines for per-element folding, depth collapse, and block extraction", () => {
+    const sample = JSON.stringify(
+      {
+        id: 1,
+        meta: {
+          note: 'escaped "quote" and {braces} [and] commas, ok',
+          emptyObj: {},
+          emptyArr: [],
+          tags: ["alpha", "beta", "gamma"],
+        },
+        active: true,
+        extra: {
+          nested: { deep: 42 },
+        },
+      },
+      null,
+      2,
+    ).replace('"id": 1,', '"id": 9007199254740993,');
+
+    const doc = analyzeJsonFoldLines(sample);
+    expect(doc.foldableCount).toBe(5); // root, meta, tags, extra, nested
+
+    const rootBlock = doc.blocksByStart.get(0)!;
+    expect(rootBlock.openChar).toBe("{");
+    expect(rootBlock.depth).toBe(0);
+    expect(rootBlock.childCount).toBe(4);
+
+    // Find `meta` line and `tags` line
+    const metaLine = doc.lines.findIndex((l) => l.includes('"meta": {'));
+    const tagsLine = doc.lines.findIndex((l) => l.includes('"tags": ['));
+    const extraLine = doc.lines.findIndex((l) => l.includes('"extra": {'));
+    expect(doc.blocksByStart.get(metaLine)!.childCount).toBe(4);
+    expect(doc.blocksByStart.get(tagsLine)!.childCount).toBe(3);
+
+    // Collapse ONLY `meta` while keeping `extra` expanded
+    const rows = computeVisibleJsonRows(doc, new Set([metaLine]));
+    const collapsedMeta = rows.find((r) => r.lineIndex === metaLine);
+    expect(collapsedMeta?.collapsed).toBe(true);
+    if (collapsedMeta?.collapsed) {
+      expect(collapsedMeta.suffixText).toBe("},");
+      expect(collapsedMeta.block.childCount).toBe(4);
+    }
+    // Inner `tags` line is hidden while `extra` and `deep` remain visible
+    expect(rows.some((r) => r.lineIndex === tagsLine)).toBe(false);
+    expect(rows.some((r) => r.lineIndex === extraLine && !r.collapsed)).toBe(true);
+
+    // Re-expanding `meta` restores all lines
+    const restored = computeVisibleJsonRows(doc, new Set());
+    expect(restored).toHaveLength(doc.lines.length);
+
+    // Collapse depth >= 1 folds `meta` and `extra`, keeping root open
+    const l1 = collapseBlocksFromDepth(doc, 1);
+    expect(l1.has(0)).toBe(false);
+    expect(l1.has(metaLine)).toBe(true);
+    expect(l1.has(extraLine)).toBe(true);
+
+    // Block extraction preserves 64-bit integer verbatim on root & parses cleanly on sub-blocks
+    const extractedRoot = extractBlockText(doc, rootBlock);
+    expect(extractedRoot).toContain("9007199254740993");
+    const extractedTags = extractBlockText(doc, doc.blocksByStart.get(tagsLine)!);
+    expect(JSON.parse(extractedTags)).toEqual(["alpha", "beta", "gamma"]);
+
+    // Single-line minified JSON and non-JSON text return 0 foldable blocks
+    expect(analyzeJsonFoldLines('{"a":[1,2],"b":{"c":3}}').foldableCount).toBe(0);
+    expect(analyzeJsonFoldLines("not valid { json").foldableCount).toBe(0);
+  });
+
+  it("handles audit edge cases: Java record annotations, SQL XML escaping & BETWEEN, GB2312 boundaries, and CN ID sample batch", () => {
+    const recSrc = `public record UserRecord(@JsonProperty("user_id") Long userId, String fullName) {}`;
+    const recJson = JSON.parse(pojoToJson(recSrc, { fillSample: false })) as Record<string, unknown>;
+    expect(recJson).toEqual({ user_id: 0, fullName: "" });
+
+    const betweenSql = sqlToMybatisMapper(
+      "SELECT id FROM orders WHERE amount <= ? AND created_at BETWEEN ? AND ?;",
+      { dynamicTags: true },
+    );
+    expect(betweenSql.xml).not.toMatch(/;\s*(?:<\/select>|$)/);
+    expect(betweenSql.xml).toContain("amount &lt;= #{amount}");
+    expect(betweenSql.xml).toContain('<if test="createdAt != null and createdAt2 != null">');
+    expect(betweenSql.xml).toContain("created_at BETWEEN #{createdAt} AND #{createdAt2}");
+
+    expect(hanziToPinyinInitials("啊芭擦搭蛾发噶哈击喀垃妈拿哦啪期然撒塌挖昔压匝座")).toBe(
+      "ABCDEFGHJKLMNOPQRSTWXYZZ",
+    );
+
+    const sampleBatch = validateAndMaskBatch(
+      "11010519491231002X\n110105491231002\n91350100M000100Y43\n6222020200000000006\n13800138000",
+    );
+    expect(sampleBatch.items).toHaveLength(5);
+    expect(sampleBatch.items.every((it) => it.valid)).toBe(true);
   });
 });

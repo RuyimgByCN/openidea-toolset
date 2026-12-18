@@ -28,16 +28,110 @@ pub struct TextStats {
     pub utf16_units: usize,
     pub lines: usize,
     pub words: usize,
+    pub cjk_chars: usize,
+    pub en_words: usize,
+    pub digits: usize,
+    pub punctuation: usize,
+    pub whitespace: usize,
+    pub paragraphs: usize,
+    pub reading_seconds: usize,
+}
+
+fn is_cjk_ideograph(c: char) -> bool {
+    matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0xF900..=0xFAFF)
+}
+
+fn is_cjk_or_ascii_punct(c: char) -> bool {
+    c.is_ascii_punctuation()
+        || matches!(
+            c as u32,
+            0x3000..=0x303F | 0xFF01..=0xFF0F | 0xFF1A..=0xFF20 | 0xFF3B..=0xFF40 | 0xFF5B..=0xFF65 | 0x2000..=0x206F
+        )
 }
 
 pub fn text_stats(s: &str) -> TextStats {
+    let mut chars = 0usize;
+    let mut chars_no_whitespace = 0usize;
+    let mut cjk_chars = 0usize;
+    let mut digits = 0usize;
+    let mut punctuation = 0usize;
+    let mut whitespace = 0usize;
+
+    for c in s.chars() {
+        chars += 1;
+        if c.is_whitespace() {
+            whitespace += 1;
+        } else {
+            chars_no_whitespace += 1;
+        }
+        if is_cjk_ideograph(c) {
+            cjk_chars += 1;
+        } else if c.is_ascii_digit() {
+            digits += 1;
+        } else if is_cjk_or_ascii_punct(c) {
+            punctuation += 1;
+        }
+    }
+
+    // Count contiguous ASCII/Latin word runs [A-Za-z]+(?:['-][A-Za-z]+)*
+    let mut en_words = 0usize;
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_alphabetic() {
+            en_words += 1;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i].is_ascii_alphabetic() {
+                    i += 1;
+                } else if (bytes[i] == b'\'' || bytes[i] == b'-')
+                    && i + 1 < bytes.len()
+                    && bytes[i + 1].is_ascii_alphabetic()
+                {
+                    i += 2;
+                } else {
+                    break;
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+
+    // Count non-empty blocks separated by blank lines
+    let mut paragraphs = 0usize;
+    let mut in_para = false;
+    for line in s.lines() {
+        if line.trim().is_empty() {
+            in_para = false;
+        } else if !in_para {
+            paragraphs += 1;
+            in_para = true;
+        }
+    }
+
+    let reading_seconds = if cjk_chars + en_words == 0 {
+        0
+    } else {
+        (((cjk_chars as f64 / 300.0) + (en_words as f64 / 200.0)) * 60.0)
+            .ceil()
+            .max(1.0) as usize
+    };
+
     TextStats {
-        chars: s.chars().count(),
-        chars_no_whitespace: s.chars().filter(|c| !c.is_whitespace()).count(),
+        chars,
+        chars_no_whitespace,
         utf8_bytes: s.len(),
         utf16_units: s.encode_utf16().count(),
         lines: if s.is_empty() { 0 } else { s.split('\n').count() },
         words: s.split_whitespace().count(),
+        cjk_chars,
+        en_words,
+        digits,
+        punctuation,
+        whitespace,
+        paragraphs,
+        reading_seconds,
     }
 }
 

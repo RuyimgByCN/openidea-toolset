@@ -1,3 +1,17 @@
+## 0.8.0（EveryTools 功能补齐 & JSON 折叠视图）
+- 工具集由 **55 → 58 款**，全面补齐 **EveryTools** 功能（全本地离线计算，零新增高风险权限）：
+  - **Java Setter/Builder 与 DTO↔VO (`java-bean-gen`)**：生成 `setXxx()` 链、Lombok `.builder().x(..).build()`（可选 `!= null` 判空）、`BeanUtils.copyProperties` 及支持 `旧字段:新字段` 映射的 DTO ↔ VO 骨架。
+  - **中文乱码修复与拼音首字母 (`cn-text-tools`)**：逐行智能还原 UTF-8/GBK/Latin-1/Windows-1252 中文乱码（保留正常行并标记损坏字节）、快捷全半角切换，以及 GB2312 + 常用二级字拼音首字母提取。
+  - **证件号校验与脱敏 (`cn-id-validator`)**：离线校验并自动脱敏 18/15→18 位身份证、统一社会信用代码（USCC）、Luhn 银行卡号与大陆手机号（输入仅驻留内存，绝不落盘）。
+- **7 款现有工具增强**：
+  - **JSON 工具箱**：格式化输出新增**可折叠视图**（支持单元素 `▾`/`▸` 折叠展开、`L1`/`L2`/`L3` 层级折叠、语法高亮、单元素复制与纯文本切换），并完整保留 64 位整数精度。
+  - **JSON ↔ 实体类**：支持 `package` 包名、命名风格（`camel`/`snake`/`keep`）、`@JsonProperty` 策略、嵌套 `static class` 及 **POJO → JSON 骨架** 反向生成。
+  - **SQL 工具箱**：新增 **SQL → MyBatis Mapper XML**（`#{param}` 参数推断、`<where>`/`<set>`/`<if>` 动态标签、XML 转义与引号字面量保护）。
+  - **字符串与行处理**：新增汉字、英文词、数字、标点、段落与预计阅读时长统计。
+  - **全半角 / 人民币大写**：新增**人民币大写 → 数字**反向解析。
+  - **时间戳与日期时间**：新增**批量逐行互转**模式。
+  - **颜色 / 编解码 / JWT**：颜色支持 `#RGBA` 与 148 个 CSS 颜色名及 Java/Android 代码片段；Base64 自动兼容 URL-safe 并对非 UTF-8 字节回退输出 Hex 视图；JWT 新增 `alg=none` 告警与 `iat`/`nbf`/`exp` UTC 时间徽标。
+
 ## 0.7.3（适配 OpenIDEA v0.1.61 / API 1.24）
 - 基于 OpenIDEA `v0.1.61`（`engines.openidea = "^1.24"`）构建。
 - 将独立工具箱弹窗 `toolset-modal` 改为非模态（`modeless = true`），新增番茄钟结束后台弹出设置项 `pomodoroRevealDialogOnFinish` 并消除冷启动状态覆盖竞态。

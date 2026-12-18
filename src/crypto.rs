@@ -494,7 +494,38 @@ pub struct JwtDecoded {
     pub payload: Value,
     pub signature: String,
     pub alg: Option<String>,
+    pub alg_warning: Option<String>,
+    pub iat_utc: Option<String>,
+    pub nbf_utc: Option<String>,
+    pub exp_utc: Option<String>,
     pub exp_status: Option<String>,
+}
+
+fn format_jwt_claim_utc(payload: &Value, key: &str) -> Option<String> {
+    let ts = payload.get(key).and_then(Value::as_i64)?;
+    chrono::DateTime::from_timestamp(ts, 0).map(|dt| dt.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+}
+
+fn format_relative_duration(secs: i64) -> String {
+    let abs = secs.unsigned_abs();
+    let days = abs / 86_400;
+    let hours = (abs % 86_400) / 3_600;
+    let mins = (abs % 3_600) / 60;
+    let rem_s = abs % 60;
+    let mut parts = Vec::new();
+    if days > 0 {
+        parts.push(format!("{days}d"));
+    }
+    if hours > 0 {
+        parts.push(format!("{hours}h"));
+    }
+    if mins > 0 {
+        parts.push(format!("{mins}m"));
+    }
+    if parts.is_empty() || (days == 0 && hours == 0) {
+        parts.push(format!("{rem_s}s"));
+    }
+    parts.join(" ")
 }
 
 pub fn jwt_decode(token: &str) -> Result<JwtDecoded, Error> {
@@ -507,15 +538,31 @@ pub fn jwt_decode(token: &str) -> Result<JwtDecoded, Error> {
     let header: Value = serde_json::from_slice(&hdr_bytes).map_err(|e| Error::Invalid(format!("Invalid JWT header JSON: {e}")))?;
     let payload: Value = serde_json::from_slice(&pay_bytes).map_err(|e| Error::Invalid(format!("Invalid JWT payload JSON: {e}")))?;
     let alg = header.get("alg").and_then(Value::as_str).map(str::to_owned);
+    let alg_warning = match alg.as_deref() {
+        Some(a) if a.eq_ignore_ascii_case("none") => Some("Unsecured JWT: alg=none (no signature verification)".into()),
+        None => Some("Missing 'alg' claim in JWT header".into()),
+        _ => None,
+    };
     let now = chrono::Utc::now().timestamp();
     let exp_status = payload.get("exp").and_then(Value::as_i64).map(|exp| {
-        if exp < now { format!("Expired {}s ago", now - exp) } else { format!("Valid ({}s remaining)", exp - now) }
+        if exp < now {
+            format!("Expired {} ago", format_relative_duration(now - exp))
+        } else {
+            format!("Valid ({} remaining)", format_relative_duration(exp - now))
+        }
     });
+    let iat_utc = format_jwt_claim_utc(&payload, "iat");
+    let nbf_utc = format_jwt_claim_utc(&payload, "nbf");
+    let exp_utc = format_jwt_claim_utc(&payload, "exp");
     Ok(JwtDecoded {
         header,
         payload,
         signature: parts[2].to_owned(),
         alg,
+        alg_warning,
+        iat_utc,
+        nbf_utc,
+        exp_utc,
         exp_status,
     })
 }

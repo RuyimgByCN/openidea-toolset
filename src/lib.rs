@@ -1939,11 +1939,24 @@ pub fn handle_rpc(plugin: &mut Toolset, method: &str, params: &Value, ctx: &Invo
             Ok(json!({ "result": res }))
         }
         "format.pojo" => {
-            let res = formats::json_to_code(
+            let opts = formats::PojoOptions {
+                package_name: p_str(params, "packageName"),
+                field_naming: {
+                    let v = p_str(params, "fieldNaming");
+                    if v.is_empty() { "camel" } else { v }
+                },
+                json_property: {
+                    let v = p_str(params, "jsonProperty");
+                    if v.is_empty() { "auto" } else { v }
+                },
+                nested_static: p_bool(params, "nestedStatic", false),
+            };
+            let res = formats::json_to_code_with_options(
                 p_str(params, "text"),
                 p_str(params, "target"),
                 p_str(params, "rootName"),
                 p_bool(params, "lombok", false),
+                &opts,
             )?;
             Ok(json!({ "result": res }))
         }
@@ -1958,6 +1971,16 @@ pub fn handle_rpc(plugin: &mut Toolset, method: &str, params: &Value, ctx: &Invo
                 p_i64(params, "offsetSeconds", 0),
             )?;
             Ok(serde_json::to_value(info).unwrap())
+        }
+        "convert.timestampBatch" => {
+            let items = converters::convert_timestamps_batch(
+                p_str(params, "input"),
+                p_str(params, "timezone"),
+                p_str(params, "pattern"),
+                p_str(params, "unit"),
+                p_i64(params, "offsetSeconds", 0),
+            )?;
+            Ok(json!({ "items": items }))
         }
         "convert.codec" => {
             let res = converters::codec_transform(
@@ -2322,6 +2345,7 @@ pub fn handle_rpc(plugin: &mut Toolset, method: &str, params: &Value, ctx: &Invo
             Ok(json!({ "result": res }))
         }
         "text.rmb" => text_convert::number_to_rmb(p_str(params, "input")),
+        "text.rmbParse" => text_convert::rmb_to_number(p_str(params, "input")),
         "text.roman" => {
             let to_arabic = p_bool(params, "toArabic", false);
             if to_arabic {
@@ -2567,8 +2591,8 @@ mod tests {
     use openidea_plugin::mock::MockHost;
 
     #[test]
-    fn catalog_has_55_unique_tools() {
-        assert_eq!(catalog::TOOLS.len(), 55);
+    fn catalog_has_58_unique_tools() {
+        assert_eq!(catalog::TOOLS.len(), 58);
         let mut ids = std::collections::HashSet::new();
         for t in catalog::TOOLS {
             assert!(ids.insert(t.id), "duplicate tool id {}", t.id);
@@ -4062,5 +4086,84 @@ mod tests {
             .unwrap();
         assert_eq!(host.opened_diffs().len(), 1);
         assert_eq!(host.opened_diff_positions(), vec![(0, 1, ReviewSide::Right)]);
+    }
+
+    #[test]
+    fn everytools_parity_rust_enhancements() {
+        // 1. json_to_code_with_options: package, field naming, @JsonProperty, nested static class
+        let sample = r#"{"user_id": 42, "profile": {"nick_name": "Ada"}}"#;
+        let opts = formats::PojoOptions {
+            package_name: "com.example.dto",
+            field_naming: "snake",
+            json_property: "always",
+            nested_static: true,
+        };
+        let java = formats::json_to_code_with_options(sample, "java", "UserDto", true, &opts).unwrap();
+        assert!(java.starts_with("package com.example.dto;\n\n"));
+        assert!(java.contains("@JsonProperty(\"user_id\")"));
+        assert!(java.contains("@JsonProperty(\"profile\")"));
+        assert!(java.contains("public static class Profile {"));
+        assert!(java.contains("private String nick_name;"));
+
+        // 2. text_stats CJK/EN/digits/punct/paragraphs/reading time
+        let stats = string_tools::text_stats("你好世界 hello-world 123!\n\n第二段 test.");
+        assert_eq!(stats.cjk_chars, 7);
+        assert_eq!(stats.en_words, 2);
+        assert_eq!(stats.digits, 3);
+        assert_eq!(stats.punctuation, 3);
+        assert_eq!(stats.paragraphs, 2);
+        assert!(stats.reading_seconds >= 1);
+
+        // 3. rmb_to_number bidirectional roundtrips
+        assert_eq!(text_convert::rmb_to_number("壹仟贰佰叁拾肆元伍角陆分").unwrap()["number"], "1234.56");
+        assert_eq!(text_convert::rmb_to_number("壹佰元整").unwrap()["plain"], "100");
+        assert_eq!(text_convert::rmb_to_number("负伍拾元零伍分").unwrap()["number"], "-50.05");
+        assert_eq!(text_convert::rmb_to_number("壹亿零贰拾万零叁佰元整").unwrap()["number"], "100200300.00");
+        assert_eq!(text_convert::rmb_to_number("拾元").unwrap()["number"], "10.00");
+
+        // 4. convert_timestamps_batch
+        let batch = converters::convert_timestamps_batch("1700000000\nbad-date\n2026-01-01 00:00:00", "UTC", "%Y-%m-%d %H:%M:%S", "auto", 0).unwrap();
+        assert_eq!(batch.len(), 3);
+        assert_eq!(batch[0]["ok"], true);
+        assert_eq!(batch[1]["ok"], false);
+        assert_eq!(batch[2]["ok"], true);
+
+        // 5. convert_color: 4-digit #RGBA, CSS named colors, Java & Android outputs
+        let (col_name, _) = converters::convert_color("rebeccapurple", None).unwrap();
+        assert_eq!(col_name.hex, "#663399");
+        assert_eq!(col_name.java_color, "new Color(102, 51, 153)");
+        assert!(col_name.android_color.contains("#FF663399"));
+        assert_eq!(col_name.suggested_text_color, "#FFFFFF");
+
+        let (col_rgba4, _) = converters::convert_color("#F008", None).unwrap();
+        assert_eq!(col_rgba4.r, 255);
+        assert_eq!(col_rgba4.g, 0);
+        assert_eq!(col_rgba4.b, 0);
+        assert!(col_rgba4.java_color.contains("new Color(255, 0, 0,"));
+
+        // 6. decode_b64 URL-safe & binary hex fallback
+        let url_dec = converters::codec_transform("SGVsbG8td29ybGRfIQ\n", "base64", true).unwrap();
+        assert_eq!(url_dec, "Hello-world_!");
+        let bin_dec = converters::codec_transform("//79", "base64", true).unwrap();
+        assert!(bin_dec.contains("[Non-UTF-8 binary: 3 bytes]"));
+        assert!(bin_dec.contains("FF FE FD"));
+
+        // 7. jwt_decode alg=none warning & UTC claims
+        let none_tok = crypto::jwt_sign(r#"{"typ":"JWT"}"#, r#"{"sub":"1","iat":1700000000,"exp":1700003600}"#, "none", "").unwrap();
+        let dec_none = crypto::jwt_decode(&none_tok).unwrap();
+        assert!(dec_none.alg_warning.is_some());
+        assert_eq!(dec_none.iat_utc.as_deref(), Some("2023-11-14 22:13:20 UTC"));
+        assert_eq!(dec_none.exp_utc.as_deref(), Some("2023-11-14 23:13:20 UTC"));
+
+        // 8. Audit regression checks: non-ASCII hex color safety, RMB edge cases & overflow, attribute quote escaping
+        assert!(converters::convert_color("#中文", None).is_err());
+        assert!(converters::convert_color("中文", None).is_err());
+        assert_eq!(text_convert::rmb_to_number("人民币负壹佰元整").unwrap()["number"], "-100.00");
+        assert_eq!(text_convert::rmb_to_number("壹元伍角零").unwrap()["number"], "1.50");
+        assert_eq!(text_convert::rmb_to_number("壹元伍角陆").unwrap()["number"], "1.56");
+        assert!(text_convert::rmb_to_number("无效金额").is_err());
+        assert!(text_convert::rmb_to_number(&"玖兆".repeat(30)).is_ok());
+        let escaped_pojo = formats::json_to_code(r#"{"a\"b": 1}"#, "java", "QuoteDto", true).unwrap();
+        assert!(escaped_pojo.contains("@JsonProperty(\"a\\\"b\")"));
     }
 }

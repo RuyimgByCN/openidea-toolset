@@ -13,6 +13,10 @@ interface ColorData {
     hsl: string;
     hsv: string;
     cmyk: string;
+    javaColor: string;
+    androidColor: string;
+    luminance: number;
+    suggestedTextColor: string;
     contrastWhite: number;
     contrastBlack: number;
   };
@@ -83,7 +87,7 @@ export default function ColorTool({ locale, initialInput, onConsumeInitial }: To
           style={{ flex: 1 }}
           value={saved.color}
           onChange={(e) => setSaved((p) => ({ ...p, color: e.target.value }))}
-          placeholder="#3574F0, rgb(53,116,240), hsl(220,86%,57%)"
+          placeholder="#3574F0, #F008, rgb(53,116,240), rebeccapurple"
         />
         <input
           className="ts-input mono"
@@ -125,6 +129,10 @@ export default function ColorTool({ locale, initialInput, onConsumeInitial }: To
               ["HSL", res.color.hsl],
               ["HSV", res.color.hsv],
               ["CMYK", res.color.cmyk],
+              ["Java", res.color.javaColor],
+              ["Android", res.color.androidColor],
+              [tx(locale, "Luminance", "相对亮度"), String(res.color.luminance)],
+              [tx(locale, "Suggested Text", "建议文字色"), res.color.suggestedTextColor],
               [tx(locale, "vs White", "对比白色"), `${res.color.contrastWhite}:1 (${wcag(res.color.contrastWhite)})`],
               [tx(locale, "vs Black", "对比黑色"), `${res.color.contrastBlack}:1 (${wcag(res.color.contrastBlack)})`],
             ].map(([k, v]) => (

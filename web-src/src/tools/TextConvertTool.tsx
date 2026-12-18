@@ -16,6 +16,7 @@ export default function TextConvertTool({ tabId, locale, initialInput, onConsume
   });
   const [output, setOutput] = useState("");
   const [rmbRes, setRmbRes] = useState<{ rmb: string; normalized: string } | null>(null);
+  const [rmbParsed, setRmbParsed] = useState<{ number: string; plain: string } | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
 
@@ -48,6 +49,7 @@ export default function TextConvertTool({ tabId, locale, initialInput, onConsume
 
   const runRmb = async (val = saved.rmbInput) => {
     setErr(null);
+    setRmbParsed(null);
     try {
       const res = await bridge.rpc<{ rmb: string; normalized: string }>("text.rmb", { input: val });
       setRmbRes(res);
@@ -55,6 +57,19 @@ export default function TextConvertTool({ tabId, locale, initialInput, onConsume
     } catch (e) {
       setErr((e as Error).message);
       setRmbRes(null);
+    }
+  };
+
+  const runRmbParse = async (val = saved.rmbInput) => {
+    setErr(null);
+    setRmbRes(null);
+    try {
+      const res = await bridge.rpc<{ number: string; plain: string }>("text.rmbParse", { input: val });
+      setRmbParsed(res);
+      setOutput(res.number);
+    } catch (e) {
+      setErr((e as Error).message);
+      setRmbParsed(null);
     }
   };
 
@@ -100,6 +115,7 @@ export default function TextConvertTool({ tabId, locale, initialInput, onConsume
           onClear={() => {
             setOutput("");
             setRmbRes(null);
+            setRmbParsed(null);
             setErr(null);
           }}
           onStatus={(m) => setStatus(m)}
@@ -157,10 +173,13 @@ export default function TextConvertTool({ tabId, locale, initialInput, onConsume
               style={{ flex: 1 }}
               value={saved.rmbInput}
               onChange={(e) => setSaved((p) => ({ ...p, rmbInput: e.target.value }))}
-              placeholder={tx(locale, "Amount in CNY, e.g. 12345.67", "输入金额，如 12345.67")}
+              placeholder={tx(locale, "Amount e.g. 12345.67 or 壹万贰仟叁佰肆拾伍元陆角柒分", "输入数字金额（如 12345.67）或中文大写金额")}
             />
             <button type="button" className="ts-btn primary" onClick={() => runRmb()}>
-              {tx(locale, "To RMB Capitals", "转人民币大写")}
+              {tx(locale, "To RMB Capitals", "数字 → 人民币大写")}
+            </button>
+            <button type="button" className="ts-btn" onClick={() => runRmbParse()}>
+              {tx(locale, "Capitals → Number", "大写 → 数字")}
             </button>
           </div>
           <div className="ts-row">
@@ -178,6 +197,17 @@ export default function TextConvertTool({ tabId, locale, initialInput, onConsume
                 {ex}
               </button>
             ))}
+            <button
+              type="button"
+              className="ts-pill"
+              onClick={() => {
+                const ex = "壹仟贰佰叁拾肆元伍角陆分";
+                setSaved((p) => ({ ...p, rmbInput: ex }));
+                runRmbParse(ex);
+              }}
+            >
+              壹仟贰佰叁拾肆元伍角陆分
+            </button>
           </div>
           {rmbRes && (
             <div className="ts-box ts-col" style={{ gap: 6 }}>
@@ -197,6 +227,26 @@ export default function TextConvertTool({ tabId, locale, initialInput, onConsume
                 </button>
               </div>
               <div style={{ fontSize: 20, fontWeight: 600 }}>{rmbRes.rmb}</div>
+            </div>
+          )}
+          {rmbParsed && (
+            <div className="ts-box ts-col" style={{ gap: 6 }}>
+              <div className="ts-row" style={{ justifyContent: "space-between" }}>
+                <span className="ts-label">
+                  {tx(locale, `Plain: ${rmbParsed.plain}`, `简化数值: ${rmbParsed.plain}`)}
+                </span>
+                <button
+                  type="button"
+                  className="ts-btn sm"
+                  onClick={async () => {
+                    await copyToClipboard(rmbParsed.number);
+                    setStatus(tx(locale, "Copied numeric amount", "已复制数字金额"));
+                  }}
+                >
+                  {tx(locale, "Copy", "复制")}
+                </button>
+              </div>
+              <div className="ts-mono" style={{ fontSize: 20, fontWeight: 600 }}>¥{rmbParsed.number}</div>
             </div>
           )}
         </>

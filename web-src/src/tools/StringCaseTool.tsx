@@ -12,6 +12,13 @@ interface Stats {
   utf16Units: number;
   lines: number;
   words: number;
+  cjkChars: number;
+  enWords: number;
+  digits: number;
+  punctuation: number;
+  whitespace: number;
+  paragraphs: number;
+  readingSeconds: number;
 }
 
 const CASE_BTNS = [
@@ -103,12 +110,21 @@ export default function StringCaseTool({ locale, initialInput, onConsumeInitial 
 
       {stats && (
         <div className="ts-row">
-          <span className="ts-badge">{tx(locale, "Chars", "字符")}: {stats.chars}</span>
+          <span className="ts-badge">{tx(locale, "Chars", "总字符")}: {stats.chars}</span>
           <span className="ts-badge">{tx(locale, "No WS", "非空")}: {stats.charsNoWhitespace}</span>
-          <span className="ts-badge">UTF-8: {stats.utf8Bytes}B</span>
-          <span className="ts-badge">UTF-16: {stats.utf16Units}</span>
-          <span className="ts-badge">{tx(locale, "Words", "词数")}: {stats.words}</span>
+          <span className="ts-badge">{tx(locale, "Hanzi", "汉字")}: {stats.cjkChars}</span>
+          <span className="ts-badge">{tx(locale, "EN Words", "英文词")}: {stats.enWords}</span>
+          <span className="ts-badge">{tx(locale, "Digits", "数字")}: {stats.digits}</span>
+          <span className="ts-badge">{tx(locale, "Punct", "标点")}: {stats.punctuation}</span>
+          <span className="ts-badge">{tx(locale, "Paragraphs", "段落")}: {stats.paragraphs}</span>
           <span className="ts-badge">{tx(locale, "Lines", "行数")}: {stats.lines}</span>
+          <span className="ts-badge">UTF-8: {stats.utf8Bytes}B</span>
+          <span className="ts-badge">
+            {tx(locale, "Read", "预计阅读")}:{" "}
+            {stats.readingSeconds < 60
+              ? `${stats.readingSeconds}s`
+              : `${Math.ceil(stats.readingSeconds / 60)}m`}
+          </span>
         </div>
       )}
 

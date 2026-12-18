@@ -1319,14 +1319,98 @@ fn format_css(input: &str, indent: &str) -> String {
     out.lines().map(str::trim_end).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct PojoOptions<'a> {
+    pub package_name: &'a str,
+    pub field_naming: &'a str,
+    pub json_property: &'a str,
+    pub nested_static: bool,
+}
+
+impl Default for PojoOptions<'_> {
+    fn default() -> Self {
+        Self {
+            package_name: "",
+            field_naming: "camel",
+            json_property: "auto",
+            nested_static: false,
+        }
+    }
+}
+
 pub fn json_to_code(input: &str, target: &str, root_name: &str, lombok: bool) -> Result<String, Error> {
+    json_to_code_with_options(input, target, root_name, lombok, &PojoOptions::default())
+}
+
+pub fn json_to_code_with_options(
+    input: &str,
+    target: &str,
+    root_name: &str,
+    lombok: bool,
+    opts: &PojoOptions<'_>,
+) -> Result<String, Error> {
     let val: Value = serde_json::from_str(input).map_err(|e| Error::Invalid(format!("Invalid JSON: {e}")))?;
     let root = if root_name.trim().is_empty() { "Root" } else { root_name.trim() };
     let mut classes: Vec<String> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
-    gen_type(root, &val, target, lombok, &mut seen, &mut classes);
+    gen_type(root, &val, target, lombok, opts, &mut seen, &mut classes);
     classes.reverse();
-    Ok(classes.join("\n\n"))
+
+    let mut body = if opts.nested_static && target == "java" && classes.len() > 1 {
+        let mut main_cls = classes.remove(0);
+        let mut nested_parts = Vec::with_capacity(classes.len());
+        for sub in classes {
+            let static_sub = sub.replacen("public class ", "public static class ", 1);
+            let indented = static_sub
+                .lines()
+                .map(|line| if line.is_empty() { String::new() } else { format!("    {line}") })
+                .collect::<Vec<_>>()
+                .join("\n");
+            nested_parts.push(indented);
+        }
+        if let Some(pos) = main_cls.rfind('}') {
+            let before = main_cls[..pos].trim_end_matches('\n');
+            let after = &main_cls[pos..];
+            main_cls = format!("{before}\n\n{}\n{after}", nested_parts.join("\n\n"));
+        }
+        main_cls
+    } else {
+        classes.join("\n\n")
+    };
+
+    let pkg = opts.package_name.trim().trim_end_matches(';').trim();
+    if !pkg.is_empty() && matches!(target, "java" | "java-record") && !body.is_empty() {
+        body = format!("package {pkg};\n\n{body}");
+    }
+    Ok(body)
+}
+
+fn keep_ident(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for (idx, ch) in raw.chars().enumerate() {
+        let ok = if idx == 0 {
+            ch.is_ascii_alphabetic() || ch == '_' || ch == '$'
+        } else {
+            ch.is_ascii_alphanumeric() || ch == '_' || ch == '$'
+        };
+        if ok {
+            out.push(ch);
+        } else if idx == 0 && ch.is_ascii_digit() {
+            out.push('_');
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() { "field".into() } else { out }
+}
+
+fn java_field_ident(raw: &str, naming: &str) -> String {
+    match naming {
+        "snake" => snake_ident(raw),
+        "keep" => keep_ident(raw),
+        _ => camel_ident(raw),
+    }
 }
 
 fn pascal_ident(raw: &str) -> String {
@@ -1344,7 +1428,15 @@ fn snake_ident(raw: &str) -> String {
     if s.is_empty() { "field".into() } else { s }
 }
 
-fn gen_type(name: &str, val: &Value, target: &str, lombok: bool, seen: &mut BTreeSet<String>, out: &mut Vec<String>) -> String {
+fn gen_type(
+    name: &str,
+    val: &Value,
+    target: &str,
+    lombok: bool,
+    opts: &PojoOptions<'_>,
+    seen: &mut BTreeSet<String>,
+    out: &mut Vec<String>,
+) -> String {
     match val {
         Value::Null => match target {
             "java" | "java-record" => "Object".into(),
@@ -1379,7 +1471,7 @@ fn gen_type(name: &str, val: &Value, target: &str, lombok: bool, seen: &mut BTre
             _ => "string".into(),
         },
         Value::Array(arr) => {
-            let elem = arr.first().map(|v| gen_type(&format!("{name}Item"), v, target, lombok, seen, out));
+            let elem = arr.first().map(|v| gen_type(&format!("{name}Item"), v, target, lombok, opts, seen, out));
             let elem_ty = elem.unwrap_or_else(|| match target {
                 "java" | "java-record" => "Object".into(),
                 "typescript" => "unknown".into(),
@@ -1401,20 +1493,48 @@ fn gen_type(name: &str, val: &Value, target: &str, lombok: bool, seen: &mut BTre
                 let mut fields = Vec::new();
                 for (k, v) in map {
                     let sub_name = pascal_ident(k);
-                    let ty = gen_type(&sub_name, v, target, lombok, seen, out);
+                    let ty = gen_type(&sub_name, v, target, lombok, opts, seen, out);
                     fields.push((k.clone(), ty));
                 }
-                out.push(render_struct(&class_name, &fields, target, lombok));
+                out.push(render_struct(&class_name, &fields, target, lombok, opts));
             }
             class_name
         }
     }
 }
 
-fn render_struct(name: &str, fields: &[(String, String)], target: &str, lombok: bool) -> String {
+fn should_emit_json_property(orig_key: &str, field_name: &str, mode: &str) -> bool {
+    match mode {
+        "always" => true,
+        "never" => false,
+        _ => field_name != orig_key,
+    }
+}
+
+fn escape_java_rust_attr(raw: &str) -> String {
+    raw.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn render_struct(
+    name: &str,
+    fields: &[(String, String)],
+    target: &str,
+    lombok: bool,
+    opts: &PojoOptions<'_>,
+) -> String {
     match target {
         "java-record" => {
-            let params: Vec<String> = fields.iter().map(|(k, ty)| format!("    {ty} {}", camel_ident(k))).collect();
+            let params: Vec<String> = fields
+                .iter()
+                .map(|(k, ty)| {
+                    let field_name = java_field_ident(k, opts.field_naming);
+                    if should_emit_json_property(k, &field_name, opts.json_property) {
+                        format!("    @JsonProperty(\"{}\") {ty} {field_name}", escape_java_rust_attr(k))
+                    } else {
+                        format!("    {ty} {field_name}")
+                    }
+                })
+                .collect();
             format!("public record {name}(\n{}\n) {{}}", params.join(",\n"))
         }
         "java" => {
@@ -1424,16 +1544,16 @@ fn render_struct(name: &str, fields: &[(String, String)], target: &str, lombok: 
             }
             s.push_str(&format!("public class {name} {{\n"));
             for (k, ty) in fields {
-                let field_name = camel_ident(k);
-                if field_name != *k {
-                    s.push_str(&format!("    @JsonProperty(\"{k}\")\n"));
+                let field_name = java_field_ident(k, opts.field_naming);
+                if should_emit_json_property(k, &field_name, opts.json_property) {
+                    s.push_str(&format!("    @JsonProperty(\"{}\")\n", escape_java_rust_attr(k)));
                 }
                 s.push_str(&format!("    private {ty} {field_name};\n"));
             }
             if !lombok {
                 for (k, ty) in fields {
-                    let field_name = camel_ident(k);
-                    let method_name = pascal_ident(k);
+                    let field_name = java_field_ident(k, opts.field_naming);
+                    let method_name = pascal_ident(&field_name);
                     s.push_str(&format!(
                         "\n    public {ty} get{method_name}() {{ return {field_name}; }}\n    public void set{method_name}({ty} {field_name}) {{ this.{field_name} = {field_name}; }}\n"
                     ));
@@ -1453,7 +1573,7 @@ fn render_struct(name: &str, fields: &[(String, String)], target: &str, lombok: 
         "go" => {
             let mut s = format!("type {name} struct {{\n");
             for (k, ty) in fields {
-                s.push_str(&format!("\t{} {ty} `json:\"{k}\"`\n", pascal_ident(k)));
+                s.push_str(&format!("\t{} {ty} `json:\"{}\"`\n", pascal_ident(k), escape_java_rust_attr(k)));
             }
             s.push('}');
             s
@@ -1463,7 +1583,7 @@ fn render_struct(name: &str, fields: &[(String, String)], target: &str, lombok: 
             for (k, ty) in fields {
                 let field_name = snake_ident(k);
                 if field_name != *k {
-                    s.push_str(&format!("    #[serde(rename = \"{k}\")]\n"));
+                    s.push_str(&format!("    #[serde(rename = \"{}\")]\n", escape_java_rust_attr(k)));
                 }
                 s.push_str(&format!("    pub {field_name}: {ty},\n"));
             }

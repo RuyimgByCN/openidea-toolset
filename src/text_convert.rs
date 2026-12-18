@@ -165,6 +165,206 @@ pub fn number_to_rmb(input: &str) -> Result<Value, Error> {
     }))
 }
 
+pub fn rmb_to_number(input: &str) -> Result<Value, Error> {
+    let clean: String = input
+        .trim()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    if clean.is_empty() {
+        return Err(Error::Invalid("Enter a Chinese RMB uppercase amount".into()));
+    }
+
+    let mut rest = clean.as_str();
+    let mut negative = false;
+    loop {
+        if let Some(r) = rest.strip_prefix("人民币") {
+            rest = r;
+        } else if !negative {
+            if let Some(r) = rest.strip_prefix('负') {
+                negative = true;
+                rest = r;
+            } else {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    let rest = rest.trim_end_matches(['整', '正']);
+    if rest.is_empty() {
+        return Err(Error::Invalid("Invalid RMB uppercase amount".into()));
+    }
+
+    let (int_part, frac_part) = if let Some((a, b)) = rest.split_once('元') {
+        (a, b)
+    } else if let Some((a, b)) = rest.split_once('圆') {
+        (a, b)
+    } else if let Some((a, b)) = rest.split_once('块') {
+        (a, b)
+    } else if rest.contains('角') || rest.contains('分') || rest.contains('毛') {
+        ("", rest)
+    } else {
+        (rest, "")
+    };
+
+    let int_val = if int_part.is_empty() {
+        0u128
+    } else {
+        parse_cn_integer(int_part)?
+    };
+
+    let mut jiao: u128 = 0;
+    let mut fen: u128 = 0;
+    let mut saw_jiao = false;
+    if !frac_part.is_empty() {
+        let mut cur_digit: Option<u128> = None;
+        for ch in frac_part.chars() {
+            if let Some(d) = cn_digit_val(ch) {
+                cur_digit = Some(d);
+            } else if ch == '角' || ch == '毛' {
+                jiao = cur_digit.take().ok_or_else(|| Error::Invalid("Missing digit before 角".into()))?;
+                saw_jiao = true;
+            } else if ch == '分' {
+                fen = cur_digit.take().ok_or_else(|| Error::Invalid("Missing digit before 分".into()))?;
+            } else {
+                return Err(Error::Invalid(format!("Unexpected character '{ch}' in RMB fractional part")));
+            }
+        }
+        // Handle trailing single non-zero digit like "壹元伍" -> 1.50 or "壹元伍角陆" -> 1.56
+        if let Some(d) = cur_digit {
+            if d > 0 {
+                if saw_jiao {
+                    fen = d;
+                } else {
+                    jiao = d;
+                }
+            }
+        }
+    }
+
+    let total_fen = int_val
+        .checked_mul(100)
+        .and_then(|v| v.checked_add(jiao * 10 + fen))
+        .ok_or_else(|| Error::Invalid("RMB amount overflow".into()))?;
+
+    let sign = if negative && total_fen > 0 { "-" } else { "" };
+    let whole = total_fen / 100;
+    let cents = total_fen % 100;
+    let formatted_2dp = format!("{sign}{whole}.{cents:02}");
+    let plain = if cents == 0 {
+        format!("{sign}{whole}")
+    } else if cents % 10 == 0 {
+        format!("{sign}{whole}.{}", cents / 10)
+    } else {
+        formatted_2dp.clone()
+    };
+
+    Ok(json!({
+        "number": formatted_2dp,
+        "plain": plain,
+    }))
+}
+
+fn cn_digit_val(ch: char) -> Option<u128> {
+    match ch {
+        '零' | '〇' | '0' => Some(0),
+        '壹' | '一' | '1' => Some(1),
+        '贰' | '貳' | '二' | '两' | '2' => Some(2),
+        '叁' | '參' | '三' | '3' => Some(3),
+        '肆' | '四' | '4' => Some(4),
+        '伍' | '五' | '5' => Some(5),
+        '陆' | '陸' | '六' | '6' => Some(6),
+        '柒' | '七' | '7' => Some(7),
+        '捌' | '八' | '8' => Some(8),
+        '玖' | '九' | '9' => Some(9),
+        _ => None,
+    }
+}
+
+fn parse_cn_integer(s: &str) -> Result<u128, Error> {
+    let mut total: u128 = 0;
+    let mut big_section: u128 = 0;
+    let mut small_section: u128 = 0;
+    let mut cur_digit: Option<u128> = None;
+
+    for ch in s.chars() {
+        if let Some(d) = cn_digit_val(ch) {
+            if d == 0 {
+                cur_digit = None;
+            } else {
+                cur_digit = Some(d);
+            }
+            continue;
+        }
+        match ch {
+            '拾' | '十' => {
+                let d = cur_digit.take().unwrap_or(1);
+                let term = d.checked_mul(10).ok_or_else(|| Error::Invalid("RMB amount overflow".into()))?;
+                small_section = small_section.checked_add(term).ok_or_else(|| Error::Invalid("RMB amount overflow".into()))?;
+            }
+            '佰' | '百' => {
+                let d = cur_digit.take().ok_or_else(|| Error::Invalid("Missing digit before 佰".into()))?;
+                let term = d.checked_mul(100).ok_or_else(|| Error::Invalid("RMB amount overflow".into()))?;
+                small_section = small_section.checked_add(term).ok_or_else(|| Error::Invalid("RMB amount overflow".into()))?;
+            }
+            '仟' | '千' => {
+                let d = cur_digit.take().ok_or_else(|| Error::Invalid("Missing digit before 仟".into()))?;
+                let term = d.checked_mul(1000).ok_or_else(|| Error::Invalid("RMB amount overflow".into()))?;
+                small_section = small_section.checked_add(term).ok_or_else(|| Error::Invalid("RMB amount overflow".into()))?;
+            }
+            '万' | '萬' => {
+                if let Some(d) = cur_digit.take() {
+                    small_section = small_section.checked_add(d).ok_or_else(|| Error::Invalid("RMB amount overflow".into()))?;
+                }
+                let val = if small_section == 0 && big_section == 0 {
+                    1
+                } else {
+                    big_section.checked_add(small_section).ok_or_else(|| Error::Invalid("RMB amount overflow".into()))?
+                };
+                big_section = val.checked_mul(10_000).ok_or_else(|| Error::Invalid("RMB amount overflow".into()))?;
+                small_section = 0;
+            }
+            '亿' | '億' => {
+                if let Some(d) = cur_digit.take() {
+                    small_section = small_section.checked_add(d).ok_or_else(|| Error::Invalid("RMB amount overflow".into()))?;
+                }
+                let val = if small_section == 0 && big_section == 0 {
+                    1
+                } else {
+                    big_section.checked_add(small_section).ok_or_else(|| Error::Invalid("RMB amount overflow".into()))?
+                };
+                let term = val.checked_mul(100_000_000).ok_or_else(|| Error::Invalid("RMB amount overflow".into()))?;
+                total = total.checked_add(term).ok_or_else(|| Error::Invalid("RMB amount overflow".into()))?;
+                big_section = 0;
+                small_section = 0;
+            }
+            '兆' => {
+                if let Some(d) = cur_digit.take() {
+                    small_section = small_section.checked_add(d).ok_or_else(|| Error::Invalid("RMB amount overflow".into()))?;
+                }
+                let val = if small_section == 0 && big_section == 0 {
+                    1
+                } else {
+                    big_section.checked_add(small_section).ok_or_else(|| Error::Invalid("RMB amount overflow".into()))?
+                };
+                let term = val.checked_mul(1_000_000_000_000).ok_or_else(|| Error::Invalid("RMB amount overflow".into()))?;
+                total = total.checked_add(term).ok_or_else(|| Error::Invalid("RMB amount overflow".into()))?;
+                big_section = 0;
+                small_section = 0;
+            }
+            _ => return Err(Error::Invalid(format!("Unexpected character '{ch}' in RMB integer part"))),
+        }
+    }
+    if let Some(d) = cur_digit {
+        small_section = small_section.checked_add(d).ok_or_else(|| Error::Invalid("RMB amount overflow".into()))?;
+    }
+    total
+        .checked_add(big_section)
+        .and_then(|v| v.checked_add(small_section))
+        .ok_or_else(|| Error::Invalid("RMB amount overflow".into()))
+}
+
 pub fn to_roman(num: u32) -> Result<String, Error> {
     if num == 0 || num > 3999 {
         return Err(Error::Invalid("Roman numerals require an integer in 1..=3999".into()));

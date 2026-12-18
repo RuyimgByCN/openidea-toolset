@@ -10,6 +10,10 @@ interface DecodedJwt {
   payload: unknown;
   signature: string;
   alg: string | null;
+  algWarning: string | null;
+  iatUtc: string | null;
+  nbfUtc: string | null;
+  expUtc: string | null;
   expStatus: string | null;
 }
 
@@ -128,8 +132,16 @@ export default function JwtTool({ locale, initialInput, onConsumeInitial }: Tool
         <div className="ts-box ts-col">
           <div className="ts-row">
             {decoded.alg && <span className="ts-badge">alg: {decoded.alg}</span>}
+            {decoded.algWarning && <span className="ts-badge bad">{decoded.algWarning}</span>}
             {decoded.expStatus && <span className="ts-badge">{decoded.expStatus}</span>}
           </div>
+          {(decoded.iatUtc || decoded.nbfUtc || decoded.expUtc) && (
+            <div className="ts-row">
+              {decoded.iatUtc && <span className="ts-badge">iat: {decoded.iatUtc}</span>}
+              {decoded.nbfUtc && <span className="ts-badge">nbf: {decoded.nbfUtc}</span>}
+              {decoded.expUtc && <span className="ts-badge">exp: {decoded.expUtc}</span>}
+            </div>
+          )}
           <div className="ts-split">
             <pre className="ts-mono" style={{ margin: 0, fontSize: 11.5 }}>{JSON.stringify(decoded.header, null, 2)}</pre>
             <pre className="ts-mono" style={{ margin: 0, fontSize: 11.5 }}>{JSON.stringify(decoded.payload, null, 2)}</pre>

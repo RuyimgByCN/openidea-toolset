@@ -4,6 +4,7 @@ import { ToolActionBar } from "../components/ToolActionBar";
 import { useToolState } from "../hooks/useToolState";
 import { tx } from "../i18n";
 import type { ToolProps } from "../types";
+import { sqlToMybatisMapper } from "../utils/sqlMapper";
 
 type JoinKind = "inner" | "left" | "left_excl" | "right" | "right_excl" | "full" | "full_excl" | "cross";
 
@@ -139,7 +140,7 @@ const SAMPLE_DDL = `CREATE TABLE \`user_account\` (
 
 export default function SqlToolkitTool({ tabId, locale, settings, initialInput, onConsumeInitial }: ToolProps) {
   const [saved, setSaved] = useToolState(`sql-${tabId}`, {
-    subtab: "joins" as "joins" | "ddl" | "binder" | "format",
+    subtab: "joins" as "joins" | "ddl" | "binder" | "format" | "mapper",
     joinKind: "inner" as JoinKind,
     ddlSql: SAMPLE_DDL,
     ddlTarget: "java",
@@ -148,10 +149,17 @@ export default function SqlToolkitTool({ tabId, locale, settings, initialInput, 
     bindSql: "SELECT u.`id`, u.`username` FROM db.`user_account` u WHERE u.id = ? AND u.username = ? AND u.is_active = ?",
     bindParams: "1001(Long), alice(String), true(Boolean)",
     fmtSql: "select id, username from user_account where is_active = 1 order by id desc;",
+    mapperSql: "SELECT id, user_name, email FROM user_account WHERE status = ? AND user_name LIKE ? AND note != 'WHERE x = ?'\nORDER BY id DESC",
+    mapperId: "",
+    mapperParamType: "",
+    mapperResultType: "",
+    mapperDynamic: true,
+    mapperCheckEmpty: false,
   });
   const [ddlOut, setDdlOut] = useState("");
   const [bindOut, setBindOut] = useState("");
   const [fmtOut, setFmtOut] = useState("");
+  const [mapperOut, setMapperOut] = useState("");
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
@@ -159,6 +167,8 @@ export default function SqlToolkitTool({ tabId, locale, settings, initialInput, 
       const upper = initialInput.toUpperCase();
       if (upper.includes("CREATE TABLE")) {
         setSaved((p) => ({ ...p, subtab: "ddl", ddlSql: initialInput }));
+      } else if (saved.subtab === "mapper") {
+        setSaved((p) => ({ ...p, mapperSql: initialInput }));
       } else if (initialInput.includes("?")) {
         setSaved((p) => ({ ...p, subtab: "binder", bindSql: initialInput }));
       } else {
@@ -180,6 +190,35 @@ export default function SqlToolkitTool({ tabId, locale, settings, initialInput, 
       .then((r) => { setDdlOut(r.result); setErr(null); })
       .catch((e) => setErr((e as Error).message));
   }, [saved.subtab, saved.ddlSql, saved.ddlTarget, saved.ddlRoot, saved.ddlLombok]);
+
+  useEffect(() => {
+    if (saved.subtab !== "mapper") return;
+    if (!saved.mapperSql.trim()) {
+      setMapperOut("");
+      return;
+    }
+    try {
+      const res = sqlToMybatisMapper(saved.mapperSql, {
+        statementId: saved.mapperId,
+        parameterType: saved.mapperParamType,
+        resultType: saved.mapperResultType,
+        dynamicTags: saved.mapperDynamic,
+        checkEmptyString: saved.mapperCheckEmpty,
+      });
+      setMapperOut(res.xml);
+      setErr(null);
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  }, [
+    saved.subtab,
+    saved.mapperSql,
+    saved.mapperId,
+    saved.mapperParamType,
+    saved.mapperResultType,
+    saved.mapperDynamic,
+    saved.mapperCheckEmpty,
+  ]);
 
   const activeJoin = JOINS.find((j) => j.id === saved.joinKind) ?? JOINS[0];
 
@@ -225,7 +264,16 @@ export default function SqlToolkitTool({ tabId, locale, settings, initialInput, 
         ? ddlOut
         : saved.subtab === "binder"
           ? bindOut
-          : fmtOut;
+          : saved.subtab === "mapper"
+            ? mapperOut
+            : fmtOut;
+
+  const applySqlInput = (t: string) => {
+    if (saved.subtab === "ddl") setSaved((p) => ({ ...p, ddlSql: t }));
+    else if (saved.subtab === "binder") setSaved((p) => ({ ...p, bindSql: t }));
+    else if (saved.subtab === "mapper") setSaved((p) => ({ ...p, mapperSql: t }));
+    else setSaved((p) => ({ ...p, fmtSql: t }));
+  };
 
   return (
     <div className="ts-tool">
@@ -233,9 +281,18 @@ export default function SqlToolkitTool({ tabId, locale, settings, initialInput, 
         <span className="ts-tool-title">{tx(locale, "SQL Toolkit", "SQL 工具箱")}</span>
         <ToolActionBar
           locale={locale}
+          onImportEditor={saved.subtab === "joins" ? undefined : applySqlInput}
+          onPaste={saved.subtab === "joins" ? undefined : applySqlInput}
           outputText={activeOutput}
-          openTabTitle={tx(locale, "SQL Output", "SQL 输出")}
-          openTabLanguage={saved.ddlTarget === "markdown" && saved.subtab === "ddl" ? "markdown" : "sql"}
+          openTabTitle={saved.subtab === "mapper" ? tx(locale, "MyBatis Mapper", "MyBatis Mapper XML") : tx(locale, "SQL Output", "SQL 输出")}
+          openTabLanguage={
+            saved.subtab === "mapper"
+              ? "xml"
+              : saved.ddlTarget === "markdown" && saved.subtab === "ddl"
+                ? "markdown"
+                : "sql"
+          }
+          openTabFileName={saved.subtab === "mapper" ? "Mapper.xml" : undefined}
           onStatus={(m, isErr) => setErr(isErr ? m : null)}
         />
       </div>
@@ -249,6 +306,9 @@ export default function SqlToolkitTool({ tabId, locale, settings, initialInput, 
         </button>
         <button type="button" className={`ts-pill ${saved.subtab === "binder" ? "active" : ""}`} onClick={() => setSaved((p) => ({ ...p, subtab: "binder" }))}>
           {tx(locale, "Strip Qualifiers / ? Binder", "去限定符与 ? 参数绑定")}
+        </button>
+        <button type="button" className={`ts-pill ${saved.subtab === "mapper" ? "active" : ""}`} onClick={() => setSaved((p) => ({ ...p, subtab: "mapper" }))}>
+          {tx(locale, "SQL → Mapper XML", "SQL → Mapper XML")}
         </button>
         <button type="button" className={`ts-pill ${saved.subtab === "format" ? "active" : ""}`} onClick={() => setSaved((p) => ({ ...p, subtab: "format" }))}>
           {tx(locale, "Format / Minify", "SQL 格式化")}
@@ -357,6 +417,60 @@ export default function SqlToolkitTool({ tabId, locale, settings, initialInput, 
             </button>
           </div>
           <textarea className="ts-textarea mono" rows={6} readOnly value={bindOut} />
+        </div>
+      )}
+
+      {saved.subtab === "mapper" && (
+        <div className="ts-col">
+          <div className="ts-row">
+            <input
+              className="ts-input mono"
+              style={{ width: 130 }}
+              value={saved.mapperId}
+              onChange={(e) => setSaved((p) => ({ ...p, mapperId: e.target.value }))}
+              placeholder={tx(locale, "id (auto)", "语句 id (自动)")}
+            />
+            <input
+              className="ts-input mono"
+              style={{ width: 150 }}
+              value={saved.mapperParamType}
+              onChange={(e) => setSaved((p) => ({ ...p, mapperParamType: e.target.value }))}
+              placeholder="parameterType"
+            />
+            <input
+              className="ts-input mono"
+              style={{ width: 150 }}
+              value={saved.mapperResultType}
+              onChange={(e) => setSaved((p) => ({ ...p, mapperResultType: e.target.value }))}
+              placeholder="resultType (SELECT)"
+            />
+            <label className="ts-inline-check">
+              <input
+                type="checkbox"
+                checked={saved.mapperDynamic}
+                onChange={(e) => setSaved((p) => ({ ...p, mapperDynamic: e.target.checked }))}
+              />
+              {tx(locale, "<where>/<set> + <if>", "生成 <where>/<set> + <if>")}
+            </label>
+            <label className="ts-inline-check">
+              <input
+                type="checkbox"
+                checked={saved.mapperCheckEmpty}
+                onChange={(e) => setSaved((p) => ({ ...p, mapperCheckEmpty: e.target.checked }))}
+              />
+              {tx(locale, "!= ''", "字符串判空 (!= '')")}
+            </label>
+          </div>
+          <div className="ts-split">
+            <textarea
+              className="ts-textarea mono"
+              rows={9}
+              value={saved.mapperSql}
+              onChange={(e) => setSaved((p) => ({ ...p, mapperSql: e.target.value }))}
+              placeholder={tx(locale, "Paste raw SELECT / INSERT / UPDATE / DELETE SQL with ? placeholders...", "粘贴带 ? 占位符的 SELECT / INSERT / UPDATE / DELETE SQL...")}
+            />
+            <textarea className="ts-textarea mono" rows={9} readOnly value={mapperOut} />
+          </div>
         </div>
       )}
 

@@ -1,9 +1,16 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { bridge, copyToClipboard } from "../bridge";
 import { ToolActionBar } from "../components/ToolActionBar";
 import { useToolState } from "../hooks/useToolState";
 import { tx } from "../i18n";
 import type { ToolProps } from "../types";
+import {
+  analyzeJsonFoldLines,
+  collapseBlocksFromDepth,
+  computeVisibleJsonRows,
+  extractBlockText,
+  type JsonSpan,
+} from "../utils/jsonFold";
 
 interface ExpandSignal {
   mode: "default" | "expand" | "collapse";
@@ -195,12 +202,50 @@ export default function JsonTool({ tabId, locale, settings, initialInput, onCons
     sep: ".",
   });
   const [output, setOutput] = useState("");
+  const [outputView, setOutputView] = useState<"fold" | "raw">("fold");
+  const [collapsedStarts, setCollapsedStarts] = useState<Set<number>>(() => new Set());
+  const [foldCopyHint, setFoldCopyHint] = useState<string | null>(null);
   const [diffRes, setDiffRes] = useState<JsonDiffResult | null>(null);
   const [parsedTree, setParsedTree] = useState<unknown>(null);
+  const [treeValid, setTreeValid] = useState(true);
   const [treeQuery, setTreeQuery] = useState("");
   const [expandSignal, setExpandSignal] = useState<ExpandSignal>({ mode: "default", seq: 0 });
   const [treeCopyHint, setTreeCopyHint] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    setCollapsedStarts(new Set());
+  }, [output]);
+
+  const foldDoc = useMemo(() => analyzeJsonFoldLines(output), [output]);
+  const hasNestedBlocks = useMemo(
+    () => Array.from(foldDoc.blocksByStart.values()).some((b) => b.depth >= 1),
+    [foldDoc],
+  );
+  const visibleRows = useMemo(
+    () => computeVisibleJsonRows(foldDoc, collapsedStarts),
+    [foldDoc, collapsedStarts],
+  );
+
+  const toggleFold = (startLine: number) => {
+    setCollapsedStarts((prev) => {
+      const next = new Set(prev);
+      if (next.has(startLine)) next.delete(startLine);
+      else next.add(startLine);
+      return next;
+    });
+  };
+
+  const renderJsonSpans = (spans: JsonSpan[]) =>
+    spans.map((s, idx) =>
+      s.kind === "ws" ? (
+        s.text
+      ) : (
+        <span key={idx} className={`ts-tok-${s.kind}`}>
+          {s.text}
+        </span>
+      ),
+    );
 
   useEffect(() => {
     if (initialInput != null) {
@@ -212,9 +257,11 @@ export default function JsonTool({ tabId, locale, settings, initialInput, onCons
   useEffect(() => {
     try {
       setParsedTree(JSON.parse(saved.input));
+      setTreeValid(true);
       if (saved.mode === "tree") setErr(null);
     } catch (e) {
       setParsedTree(null);
+      setTreeValid(false);
       if (saved.mode === "tree") setErr((e as Error).message);
     }
   }, [saved.input, saved.mode]);
@@ -515,7 +562,7 @@ export default function JsonTool({ tabId, locale, settings, initialInput, onCons
                 {treeCopyHint && <span className="ts-badge good">{treeCopyHint}</span>}
               </div>
               <div className="ts-box ts-tree" style={{ maxHeight: 300, overflowY: "auto" }}>
-                {parsedTree !== null ? (
+                {treeValid ? (
                   <JsonTreeNode
                     value={parsedTree}
                     path="$"
@@ -533,13 +580,149 @@ export default function JsonTool({ tabId, locale, settings, initialInput, onCons
               </div>
             </>
           ) : (
-            <textarea
-              className="ts-textarea mono"
-              rows={8}
-              readOnly
-              value={output}
-              placeholder={tx(locale, "Formatted output / query result...", "输出结果...")}
-            />
+            <div className="ts-col">
+              {foldDoc.foldableCount > 0 && (
+                <div className="ts-row" style={{ justifyContent: "space-between" }}>
+                  <div className="ts-row">
+                    <button
+                      type="button"
+                      className={`ts-pill ${outputView === "fold" ? "active" : ""}`}
+                      onClick={() => setOutputView("fold")}
+                    >
+                      {tx(locale, "Foldable", "可折叠视图")}
+                    </button>
+                    <button
+                      type="button"
+                      className={`ts-pill ${outputView === "raw" ? "active" : ""}`}
+                      onClick={() => setOutputView("raw")}
+                    >
+                      {tx(locale, "Raw Text", "纯文本")}
+                    </button>
+                    {outputView === "fold" && (
+                      <>
+                        <button
+                          type="button"
+                          className="ts-btn sm"
+                          onClick={() => setCollapsedStarts(new Set())}
+                        >
+                          {tx(locale, "Expand All", "全部展开")}
+                        </button>
+                        <button
+                          type="button"
+                          className="ts-btn sm"
+                          onClick={() =>
+                            setCollapsedStarts(collapseBlocksFromDepth(foldDoc, hasNestedBlocks ? 1 : 0))
+                          }
+                        >
+                          {tx(locale, "Collapse All", "全部折叠")}
+                        </button>
+                        {[1, 2, 3].map((lvl) => (
+                          <button
+                            key={lvl}
+                            type="button"
+                            className="ts-btn sm"
+                            title={tx(locale, `Collapse depth >= ${lvl}`, `折叠第 ${lvl} 层及以下`)}
+                            onClick={() => setCollapsedStarts(collapseBlocksFromDepth(foldDoc, lvl))}
+                          >
+                            L{lvl}
+                          </button>
+                        ))}
+                      </>
+                    )}
+                  </div>
+                  <div className="ts-row">
+                    {collapsedStarts.size > 0 && outputView === "fold" && (
+                      <span className="ts-badge">
+                        {tx(locale, `Folded: ${collapsedStarts.size}`, `已折叠: ${collapsedStarts.size}`)}
+                      </span>
+                    )}
+                    {foldCopyHint && <span className="ts-badge good">{foldCopyHint}</span>}
+                  </div>
+                </div>
+              )}
+
+              {foldDoc.foldableCount > 0 && outputView === "fold" ? (
+                <div className="ts-json-fold" role="region" aria-label={tx(locale, "Formatted JSON viewer", "可折叠 JSON 视图")}>
+                  {visibleRows.map((row) => (
+                    <div key={row.lineIndex} className="ts-json-row">
+                      <span
+                        className="ts-json-ln"
+                        title={
+                          row.collapsed
+                            ? `${row.lineNumber}-${row.endLineNumber}`
+                            : String(row.lineNumber)
+                        }
+                      >
+                        {row.lineNumber}
+                      </span>
+                      {row.block ? (
+                        <button
+                          type="button"
+                          className="ts-json-gutter"
+                          aria-label={
+                            row.collapsed
+                              ? tx(locale, `Expand line ${row.lineNumber}`, `展开第 ${row.lineNumber} 行`)
+                              : tx(locale, `Collapse line ${row.lineNumber}`, `折叠第 ${row.lineNumber} 行`)
+                          }
+                          aria-expanded={!row.collapsed}
+                          title={
+                            row.collapsed
+                              ? tx(locale, "Expand element", "展开此元素")
+                              : tx(locale, "Collapse element", "折叠此元素")
+                          }
+                          onClick={() => toggleFold(row.block!.startLine)}
+                        >
+                          {row.collapsed ? "▸" : "▾"}
+                        </button>
+                      ) : (
+                        <span className="ts-json-gutter-spacer" />
+                      )}
+                      <span className="ts-json-code">
+                        {row.collapsed ? (
+                          <>
+                            {renderJsonSpans(row.prefixSpans)}
+                            <button
+                              type="button"
+                              className="ts-json-fold-pill"
+                              onClick={() => toggleFold(row.block.startLine)}
+                            >
+                              … {row.block.childCount}{" "}
+                              {row.block.openChar === "["
+                                ? tx(locale, row.block.childCount === 1 ? "item" : "items", "项")
+                                : tx(locale, row.block.childCount === 1 ? "key" : "keys", "键")}
+                            </button>
+                            <span className="ts-tok-punct">{row.suffixText}</span>
+                          </>
+                        ) : (
+                          renderJsonSpans(row.spans)
+                        )}
+                      </span>
+                      {row.block && (
+                        <button
+                          type="button"
+                          className="ts-btn sm ts-json-copy-btn"
+                          onClick={() => {
+                            copyToClipboard(extractBlockText(foldDoc, row.block!));
+                            setFoldCopyHint(tx(locale, "Copied element", "已复制元素"));
+                            setTimeout(() => setFoldCopyHint(null), 1400);
+                          }}
+                        >
+                          {tx(locale, "Copy", "复制")}
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <textarea
+                  className="ts-textarea mono"
+                  rows={8}
+                  readOnly
+                  value={output}
+                  placeholder={tx(locale, "Formatted output / query result...", "输出结果...")}
+                />
+              )}
+            </div>
           )}
         </>
       )}

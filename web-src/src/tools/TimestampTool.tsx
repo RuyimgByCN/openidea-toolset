@@ -16,6 +16,17 @@ interface TsInfo {
   weekday: string;
 }
 
+interface BatchTsItem {
+  input: string;
+  ok: boolean;
+  localFormatted?: string;
+  isoUtc?: string;
+  seconds?: number;
+  milliseconds?: number;
+  weekday?: string;
+  error?: string;
+}
+
 const TIMEZONES = [
   "Asia/Shanghai",
   "UTC",
@@ -29,7 +40,9 @@ const TIMEZONES = [
 
 export default function TimestampTool({ locale, settings, initialInput, onConsumeInitial }: ToolProps) {
   const [saved, setSaved] = useToolState("timestamp", {
+    mode: "single" as "single" | "batch",
     input: "",
+    batchInput: "1700000000\n1700000000000\n2026-01-01 12:00:00",
     timezone: settings.defaultTimezone || "Asia/Shanghai",
     unit: settings.timestampUnit || "milliseconds",
     pattern: "%Y-%m-%d %H:%M:%S",
@@ -38,11 +51,16 @@ export default function TimestampTool({ locale, settings, initialInput, onConsum
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [paused, setPaused] = useState(false);
   const [info, setInfo] = useState<TsInfo | null>(null);
+  const [batchItems, setBatchItems] = useState<BatchTsItem[]>([]);
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
     if (initialInput != null) {
-      setSaved((p) => ({ ...p, input: initialInput }));
+      if (initialInput.includes("\n")) {
+        setSaved((p) => ({ ...p, mode: "batch", batchInput: initialInput }));
+      } else {
+        setSaved((p) => ({ ...p, mode: "single", input: initialInput }));
+      }
       onConsumeInitial?.();
     }
   }, [initialInput]);
@@ -56,6 +74,17 @@ export default function TimestampTool({ locale, settings, initialInput, onConsum
   const convert = async (overrideInput?: string) => {
     setErr(null);
     try {
+      if (saved.mode === "batch") {
+        const res = await bridge.rpc<{ items: BatchTsItem[] }>("convert.timestampBatch", {
+          input: overrideInput ?? saved.batchInput,
+          timezone: saved.timezone,
+          pattern: saved.pattern,
+          unit: saved.unit,
+          offsetSeconds: Number(saved.offsetSeconds) || 0,
+        });
+        setBatchItems(res.items);
+        return;
+      }
       const res = await bridge.rpc<TsInfo>("convert.timestamp", {
         input: overrideInput ?? saved.input,
         timezone: saved.timezone,
@@ -71,7 +100,15 @@ export default function TimestampTool({ locale, settings, initialInput, onConsum
 
   useEffect(() => {
     if (bridge.isHosted) void convert();
-  }, [saved.timezone, saved.unit, saved.offsetSeconds]);
+  }, [saved.mode, saved.timezone, saved.unit, saved.offsetSeconds]);
+
+  const batchSummaryText = batchItems
+    .map((it) =>
+      it.ok
+        ? `${it.input} => ${it.localFormatted} (s: ${it.seconds}, ms: ${it.milliseconds})`
+        : `${it.input} => ERROR: ${it.error}`,
+    )
+    .join("\n");
 
   return (
     <div className="ts-tool">
@@ -79,10 +116,43 @@ export default function TimestampTool({ locale, settings, initialInput, onConsum
         <span className="ts-tool-title">{tx(locale, "Timestamp & DateTime", "时间戳与日期时间")}</span>
         <ToolActionBar
           locale={locale}
-          onImportEditor={(t) => { setSaved((p) => ({ ...p, input: t })); void convert(t); }}
-          onPaste={(t) => { setSaved((p) => ({ ...p, input: t })); void convert(t); }}
-          outputText={info ? info.localFormatted : undefined}
+          onImportEditor={(t) => {
+            if (saved.mode === "batch" || t.includes("\n")) {
+              setSaved((p) => ({ ...p, mode: "batch", batchInput: t }));
+              void convert(t);
+            } else {
+              setSaved((p) => ({ ...p, input: t }));
+              void convert(t);
+            }
+          }}
+          onPaste={(t) => {
+            if (saved.mode === "batch" || t.includes("\n")) {
+              setSaved((p) => ({ ...p, mode: "batch", batchInput: t }));
+              void convert(t);
+            } else {
+              setSaved((p) => ({ ...p, input: t }));
+              void convert(t);
+            }
+          }}
+          outputText={saved.mode === "batch" ? batchSummaryText : info ? info.localFormatted : undefined}
         />
+      </div>
+
+      <div className="ts-row">
+        <button
+          type="button"
+          className={`ts-pill ${saved.mode === "single" ? "active" : ""}`}
+          onClick={() => setSaved((p) => ({ ...p, mode: "single" }))}
+        >
+          {tx(locale, "Single", "单条转换")}
+        </button>
+        <button
+          type="button"
+          className={`ts-pill ${saved.mode === "batch" ? "active" : ""}`}
+          onClick={() => setSaved((p) => ({ ...p, mode: "batch" }))}
+        >
+          {tx(locale, "Batch (1 per line)", "批量逐行互转")}
+        </button>
       </div>
 
       <div className="ts-box ts-row" style={{ justifyContent: "space-between" }}>
@@ -104,23 +174,41 @@ export default function TimestampTool({ locale, settings, initialInput, onConsum
         </div>
       </div>
 
-      <div className="ts-split">
-        <label className="ts-label">
-          {tx(locale, "Timestamp or Date String (blank = now)", "时间戳或日期字符串（留空取当前时间）")}
-          <input
-            className="ts-input mono"
-            value={saved.input}
-            onChange={(e) => setSaved((p) => ({ ...p, input: e.target.value }))}
-            placeholder={tx(locale, "1700000000000 or 2026-01-01 12:00:00", "如 1700000000000 或 2026-01-01 12:00:00")}
+      {saved.mode === "single" ? (
+        <div className="ts-split">
+          <label className="ts-label">
+            {tx(locale, "Timestamp or Date String (blank = now)", "时间戳或日期字符串（留空取当前时间）")}
+            <input
+              className="ts-input mono"
+              value={saved.input}
+              onChange={(e) => setSaved((p) => ({ ...p, input: e.target.value }))}
+              placeholder={tx(locale, "1700000000000 or 2026-01-01 12:00:00", "如 1700000000000 或 2026-01-01 12:00:00")}
+            />
+          </label>
+          <label className="ts-label">
+            {tx(locale, "Timezone (IANA)", "时区")}
+            <select className="ts-select" value={saved.timezone} onChange={(e) => setSaved((p) => ({ ...p, timezone: e.target.value }))}>
+              {TIMEZONES.map((z) => <option key={z} value={z}>{z}</option>)}
+            </select>
+          </label>
+        </div>
+      ) : (
+        <div className="ts-col">
+          <div className="ts-row" style={{ justifyContent: "space-between" }}>
+            <span className="ts-label">{tx(locale, "Batch Input (1 timestamp or date per line)", "批量输入（每行一个 10/13/16/19 位时间戳或日期字符串）")}</span>
+            <select className="ts-select" style={{ width: 170 }} value={saved.timezone} onChange={(e) => setSaved((p) => ({ ...p, timezone: e.target.value }))}>
+              {TIMEZONES.map((z) => <option key={z} value={z}>{z}</option>)}
+            </select>
+          </div>
+          <textarea
+            className="ts-textarea mono"
+            rows={4}
+            value={saved.batchInput}
+            onChange={(e) => setSaved((p) => ({ ...p, batchInput: e.target.value }))}
+            placeholder={"1700000000\n1700000000000\n2026-01-01 12:00:00"}
           />
-        </label>
-        <label className="ts-label">
-          {tx(locale, "Timezone (IANA)", "时区")}
-          <select className="ts-select" value={saved.timezone} onChange={(e) => setSaved((p) => ({ ...p, timezone: e.target.value }))}>
-            {TIMEZONES.map((z) => <option key={z} value={z}>{z}</option>)}
-          </select>
-        </label>
-      </div>
+        </div>
+      )}
 
       <div className="ts-row">
         <select className="ts-select" style={{ width: 140 }} value={saved.unit} onChange={(e) => setSaved((p) => ({ ...p, unit: e.target.value }))}>
@@ -150,7 +238,7 @@ export default function TimestampTool({ locale, settings, initialInput, onConsum
       </div>
 
       {err && <div className="ts-err">{err}</div>}
-      {info && (
+      {saved.mode === "single" && info && (
         <div className="ts-box ts-kv">
           <span className="ts-kv-key">{tx(locale, "Local", "本地时间")}</span>
           <span className="ts-kv-val">{info.localFormatted} ({info.weekday})</span>
@@ -164,6 +252,32 @@ export default function TimestampTool({ locale, settings, initialInput, onConsum
           <span className="ts-kv-val">{info.microseconds}</span>
           <span className="ts-kv-key">{tx(locale, "Nanos", "纳秒 (ns)")}</span>
           <span className="ts-kv-val">{String(info.nanoseconds)}</span>
+        </div>
+      )}
+      {saved.mode === "batch" && batchItems.length > 0 && (
+        <div className="ts-box" style={{ overflowX: "auto" }}>
+          <table className="ts-table">
+            <thead>
+              <tr>
+                <th>{tx(locale, "Input", "输入")}</th>
+                <th>{tx(locale, "Local Time", "本地时间")}</th>
+                <th>{tx(locale, "Seconds (s)", "秒 (s)")}</th>
+                <th>{tx(locale, "Millis (ms)", "毫秒 (ms)")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {batchItems.map((it, idx) => (
+                <tr key={idx}>
+                  <td className="ts-mono">{it.input}</td>
+                  <td className="ts-mono">
+                    {it.ok ? `${it.localFormatted} (${it.weekday})` : <span className="ts-err">{it.error}</span>}
+                  </td>
+                  <td className="ts-mono">{it.ok ? it.seconds : "-"}</td>
+                  <td className="ts-mono">{it.ok ? it.milliseconds : "-"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       )}
     </div>
