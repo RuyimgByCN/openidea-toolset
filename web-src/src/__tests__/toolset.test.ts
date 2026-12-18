@@ -562,4 +562,25 @@ describe("v0.6.0 IDEA Toolset 2026.4.1 upgrades & 5 new tools", () => {
     expect(scalarErr.error).toBeTruthy();
     expect(scalarErr.output).toBe("");
   });
+
+  it("serializes openDiff position under nested at: { line, side } matching OpenIDEA v0.1.61", () => {
+    const posted: string[] = [];
+    const client = new BridgeClient({
+      postMessage: (raw) => posted.push(raw),
+      onMessage: () => () => {},
+    });
+    client.openDiff({
+      left: "a\nb",
+      right: "a\nc",
+      fileName: "demo.properties",
+      line: 1,
+      side: "left",
+    });
+    expect(posted).toHaveLength(1);
+    const parsed = JSON.parse(posted[0]) as Record<string, unknown>;
+    expect(parsed.op).toBe("open-diff");
+    expect(parsed.at).toEqual({ line: 1, side: "left" });
+    expect("line" in parsed).toBe(false);
+    expect("side" in parsed).toBe(false);
+  });
 });

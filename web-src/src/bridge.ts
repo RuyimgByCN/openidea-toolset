@@ -188,7 +188,12 @@ export class BridgeClient {
     line?: number;
     side?: "left" | "right";
   }): void {
-    this.postFn(JSON.stringify({ op: "open-diff", ...opts }));
+    const { line, side, ...rest } = opts;
+    const payload: Record<string, unknown> = { op: "open-diff", ...rest };
+    if (typeof line === "number" && Number.isInteger(line) && line >= 0) {
+      payload.at = { line, side: side ?? "right" };
+    }
+    this.postFn(JSON.stringify(payload));
   }
 
   openContentTab(opts: {

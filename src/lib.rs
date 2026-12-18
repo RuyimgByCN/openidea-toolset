@@ -48,6 +48,15 @@ pub struct PendingOpen {
     pub image_base64: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HttpTabBadgeState {
+    #[default]
+    None,
+    Pending,
+    Status(u16),
+    Error,
+}
+
 #[derive(Default)]
 pub struct Toolset {
     pub pending_open: Option<PendingOpen>,
@@ -58,7 +67,8 @@ pub struct Toolset {
     pub pomodoro_overlay_visible: bool,
     pub highlighted_paths: Vec<String>,
     pub open_web_tabs: BTreeSet<String>,
-    pub last_http_status: Option<u16>,
+    pub http_badge_state: HttpTabBadgeState,
+    pub pomodoro_needs_window_rebind: bool,
 }
 
 #[derive(Serialize)]
@@ -290,9 +300,14 @@ fn sync_web_tab_badges(plugin: &Toolset) {
         }
     }
     if plugin.open_web_tabs.contains("tool:websocket") {
-        if !plugin.ws_conns.is_empty() {
-            let count = plugin.ws_conns.len().to_string();
-            let tooltip = format!("{} active WebSocket connection(s)", plugin.ws_conns.len());
+        let count_num = plugin.ws_conns.len();
+        if count_num > 0 {
+            let count = if count_num > 99 {
+                "99+".to_owned()
+            } else {
+                count_num.to_string()
+            };
+            let tooltip = format!("{count_num} active WebSocket connection(s)");
             let _ = host::set_web_tab_badge(
                 VIEW_WEB_TAB,
                 "tool:websocket",
@@ -311,16 +326,19 @@ fn sync_web_tab_badges(plugin: &Toolset) {
         }
     }
     if plugin.open_web_tabs.contains("tool:http-client") {
-        if let Some(status) = plugin.last_http_status {
-            set_http_tab_badge_for_status(plugin, status);
-        } else {
-            let _ = host::set_web_tab_badge(
-                VIEW_WEB_TAB,
-                "tool:http-client",
-                TabBadge::None,
-                None,
-                None,
-            );
+        match plugin.http_badge_state {
+            HttpTabBadgeState::Status(status) => set_http_tab_badge_for_status(plugin, status),
+            HttpTabBadgeState::Pending => set_http_tab_badge_pending(plugin),
+            HttpTabBadgeState::Error => set_http_tab_badge_error(plugin),
+            HttpTabBadgeState::None => {
+                let _ = host::set_web_tab_badge(
+                    VIEW_WEB_TAB,
+                    "tool:http-client",
+                    TabBadge::None,
+                    None,
+                    None,
+                );
+            }
         }
     }
 }
@@ -392,8 +410,17 @@ fn handle_view_host_op(msg: &Value) -> bool {
                 title: msg.get("title").and_then(Value::as_str).map(str::to_owned),
             };
             let file_name = msg.get("fileName").and_then(Value::as_str);
-            if let Some(line) = msg.get("line").and_then(Value::as_u64) {
-                let side = match msg.get("side").and_then(Value::as_str) {
+            let at = msg.get("at");
+            let line_opt = at
+                .and_then(|v| v.get("line"))
+                .or_else(|| msg.get("line"))
+                .and_then(Value::as_u64);
+            if let Some(line) = line_opt {
+                let side_str = at
+                    .and_then(|v| v.get("side"))
+                    .or_else(|| msg.get("side"))
+                    .and_then(Value::as_str);
+                let side = match side_str {
                     Some("left") => ReviewSide::Left,
                     _ => ReviewSide::Right,
                 };
@@ -507,7 +534,18 @@ fn toggle_or_reset_pomodoro(plugin: &Toolset, reset: bool) -> Result<storage::Po
     Ok(pomo)
 }
 
-fn handle_pomodoro_timer_tick(plugin: &Toolset) {
+fn maybe_rebind_pomodoro_to_window(plugin: &mut Toolset) {
+    if !plugin.pomodoro_needs_window_rebind {
+        return;
+    }
+    plugin.pomodoro_needs_window_rebind = false;
+    let pomo = storage::load_pomodoro();
+    if pomo.running {
+        sync_pomodoro_schedule(&pomo);
+    }
+}
+
+fn handle_pomodoro_timer_tick(plugin: &mut Toolset) {
     let mut pomo = storage::load_pomodoro();
     if !pomo.running {
         host::cancel_schedule(POMODORO_TIMER_ID);
@@ -557,12 +595,18 @@ fn handle_pomodoro_timer_tick(plugin: &Toolset) {
             },
         );
         if cfg.pomodoro_reveal_dialog_on_finish {
+            let pending = PendingOpen {
+                tool_id: "pomodoro".into(),
+                input_text: None,
+                image_base64: None,
+            };
+            plugin.pending_open = Some(pending.clone());
             let _ = host::reveal_view(VIEW_MODAL_DIALOG);
             let _ = host::post_view_message(
                 VIEW_MODAL_DIALOG,
                 &json!({
                     "op": "open-tool",
-                    "pending": { "toolId": "pomodoro", "inputText": null, "imageBase64": null }
+                    "pending": pending
                 })
                 .to_string(),
             );
@@ -594,6 +638,7 @@ impl Plugin for Toolset {
         refresh_status_menu();
         let pomo = storage::load_pomodoro();
         if pomo.running {
+            self.pomodoro_needs_window_rebind = true;
             sync_pomodoro_schedule(&pomo);
         }
         Ok(())
@@ -668,7 +713,7 @@ impl Plugin for Toolset {
                 }
                 Event::ProjectClosed(_) => {
                     self.ws_conns.clear();
-                    self.last_http_status = None;
+                    self.http_badge_state = HttpTabBadgeState::None;
                     sync_web_tab_badges(self);
                     self.active_http = None;
                     self.active_ws = None;
@@ -677,6 +722,7 @@ impl Plugin for Toolset {
                     clear_all_highlights(self);
                 }
                 Event::Other { kind, .. } if kind == "settings-changed" => {
+                    maybe_rebind_pomodoro_to_window(self);
                     refresh_status_menu();
                     let settings = read_settings();
                     if !settings.enable_editor_highlights {
@@ -699,6 +745,7 @@ impl Plugin for Toolset {
     }
 
     fn run_command(&mut self, id: &str, ctx: &Invocation, arg: Option<&str>) -> Result<Option<String>, Error> {
+        maybe_rebind_pomodoro_to_window(self);
         match id {
             "open" => {
                 host::reveal_view(VIEW)?;
@@ -964,17 +1011,21 @@ impl Plugin for Toolset {
                     .clone()
                     .or_else(storage::load_active_http)
                     .ok_or_else(|| Error::Invalid("Open HTTP Client and configure a request first".into()))?;
+                self.http_badge_state = HttpTabBadgeState::Pending;
                 set_http_tab_badge_pending(self);
                 let payload = match extra_tools::execute_http_request(&req) {
                     Ok(data) => {
                         if let Some(status) = data.get("status").and_then(Value::as_u64).map(|s| s as u16) {
-                            self.last_http_status = Some(status);
+                            self.http_badge_state = HttpTabBadgeState::Status(status);
                             set_http_tab_badge_for_status(self, status);
+                        } else {
+                            self.http_badge_state = HttpTabBadgeState::None;
+                            sync_web_tab_badges(self);
                         }
                         json!({ "op": "http-response", "tabId": req.tab_id, "ok": true, "data": data })
                     }
                     Err(err) => {
-                        self.last_http_status = None;
+                        self.http_badge_state = HttpTabBadgeState::Error;
                         set_http_tab_badge_error(self);
                         json!({ "op": "http-response", "tabId": req.tab_id, "ok": false, "error": err.to_string() })
                     }
@@ -1202,6 +1253,7 @@ impl Views for Toolset {
                 if let Ok(msg) = serde_json::from_str::<Value>(&tm.text) {
                     match msg.get("op").and_then(Value::as_str) {
                         Some("ready") => {
+                            maybe_rebind_pomodoro_to_window(self);
                             let settings = read_settings();
                             let (locale, ide_locale, language_pref) = effective_locale_info();
                             let tab_pending = self.pending_web_tab_open.remove(&tm.key).or_else(|| {
@@ -1233,8 +1285,10 @@ impl Views for Toolset {
                                 "pending": tab_pending,
                             });
                             let _ = host::post_tab_message(VIEW_WEB_TAB, &tm.key, &init.to_string());
+                            sync_web_tab_badges(self);
                         }
                         Some("rpc") => {
+                            maybe_rebind_pomodoro_to_window(self);
                             let id = msg.get("id").cloned().unwrap_or(Value::Null);
                             let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
                             let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
@@ -1252,10 +1306,14 @@ impl Views for Toolset {
             } else if let Some(vis) = event.tab_visibility() {
                 if vis.visible {
                     self.open_web_tabs.insert(vis.key);
+                    sync_web_tab_badges(self);
                 }
             } else if let Some(closed_key) = event.tab_closed() {
                 self.open_web_tabs.remove(&closed_key);
                 self.pending_web_tab_open.remove(&closed_key);
+                if closed_key == "tool:http-client" {
+                    self.http_badge_state = HttpTabBadgeState::None;
+                }
             }
             return Ok(());
         }
@@ -1301,6 +1359,7 @@ impl Views for Toolset {
         }
         match msg.get("op").and_then(Value::as_str) {
             Some("ready") => {
+                maybe_rebind_pomodoro_to_window(self);
                 let settings = read_settings();
                 let (locale, ide_locale, language_pref) = effective_locale_info();
                 let init = json!({
@@ -1324,6 +1383,7 @@ impl Views for Toolset {
                 let _ = host::post_view_message(view, &init.to_string());
             }
             Some("rpc") => {
+                maybe_rebind_pomodoro_to_window(self);
                 let id = msg.get("id").cloned().unwrap_or(Value::Null);
                 let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
                 let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
@@ -2151,17 +2211,21 @@ pub fn handle_rpc(plugin: &mut Toolset, method: &str, params: &Value, ctx: &Invo
             plugin.active_http = Some(req.clone());
             let (clean, _) = storage::sanitize_http_active(&req);
             storage::save_json(storage::KEY_HTTP_ACTIVE, &clean)?;
+            plugin.http_badge_state = HttpTabBadgeState::Pending;
             set_http_tab_badge_pending(plugin);
             match extra_tools::execute_http_request(&req) {
                 Ok(data) => {
                     if let Some(status) = data.get("status").and_then(Value::as_u64).map(|s| s as u16) {
-                        plugin.last_http_status = Some(status);
+                        plugin.http_badge_state = HttpTabBadgeState::Status(status);
                         set_http_tab_badge_for_status(plugin, status);
+                    } else {
+                        plugin.http_badge_state = HttpTabBadgeState::None;
+                        sync_web_tab_badges(plugin);
                     }
                     Ok(data)
                 }
                 Err(err) => {
-                    plugin.last_http_status = None;
+                    plugin.http_badge_state = HttpTabBadgeState::Error;
                     set_http_tab_badge_error(plugin);
                     Err(err)
                 }
@@ -2173,17 +2237,21 @@ pub fn handle_rpc(plugin: &mut Toolset, method: &str, params: &Value, ctx: &Invo
             plugin.active_http = Some(req.clone());
             let (clean, _) = storage::sanitize_http_active(&req);
             storage::save_json(storage::KEY_HTTP_ACTIVE, &clean)?;
+            plugin.http_badge_state = HttpTabBadgeState::Pending;
             set_http_tab_badge_pending(plugin);
             match extra_tools::execute_http_request_stream(&req, &req.tab_id) {
                 Ok(data) => {
                     if let Some(status) = data.get("status").and_then(Value::as_u64).map(|s| s as u16) {
-                        plugin.last_http_status = Some(status);
+                        plugin.http_badge_state = HttpTabBadgeState::Status(status);
                         set_http_tab_badge_for_status(plugin, status);
+                    } else {
+                        plugin.http_badge_state = HttpTabBadgeState::None;
+                        sync_web_tab_badges(plugin);
                     }
                     Ok(data)
                 }
                 Err(err) => {
-                    plugin.last_http_status = None;
+                    plugin.http_badge_state = HttpTabBadgeState::Error;
                     set_http_tab_badge_error(plugin);
                     Err(err)
                 }
@@ -3907,15 +3975,36 @@ mod tests {
         plugin.activate(&host.context("ruyimg.toolset")).unwrap();
         let inv = host.invocation();
 
-        // 1. Pomodoro completion reveals the modeless workbench dialog when enabled.
+        // 1. Pomodoro completion reveals the modeless workbench dialog and populates `pending` on cold mount.
         plugin.run_command("pomodoro-toggle", &inv, None).unwrap();
         let mut expired = storage::load_pomodoro();
         expired.end_epoch_ms = Some(chrono::Utc::now().timestamp_millis() - 1000);
         storage::save_json(storage::KEY_POMODORO, &expired).unwrap();
         plugin.handle_events(&[Event::Timer(POMODORO_TIMER_ID.into())], &inv);
         assert!(host.revealed_views().iter().any(|v| v == VIEW_MODAL_DIALOG));
+        plugin
+            .handle(VIEW_MODAL_DIALOG, ViewEvent::Message(r#"{"op":"ready"}"#.into()), &inv)
+            .unwrap();
+        assert!(host.view_messages().iter().any(|(v, m)| {
+            v == VIEW_MODAL_DIALOG && m.contains(r#""op":"init""#) && m.contains(r#""toolId":"pomodoro""#)
+        }));
 
-        // 2. HTTP Client WebTab displays response status pill (200 / 500).
+        // Restored Pomodoro WebTab immediately syncs its badge when ready arrives without open-in-tab.
+        let mut restored = Toolset::default();
+        restored.activate(&host.context("ruyimg.toolset")).unwrap();
+        restored.run_command("pomodoro-reset", &inv, None).unwrap();
+        restored.run_command("pomodoro-toggle", &inv, None).unwrap();
+        restored
+            .handle(VIEW_WEB_TAB, ViewEvent::from_tab_message("tool:pomodoro", r#"{"op":"ready"}"#), &inv)
+            .unwrap();
+        assert_eq!(
+            host.web_tab_badge_texts()
+                .get(&(VIEW_WEB_TAB.to_owned(), "tool:pomodoro".to_owned()))
+                .map(String::as_str),
+            Some("25m")
+        );
+
+        // 2. HTTP Client WebTab displays status pills and preserves Danger dot across sync_web_tab_badges.
         plugin.run_command("open-in-tab", &inv, Some("http-client")).unwrap();
         host.on_fetch(|_| {
             Ok(openidea_plugin::HttpResponse {
@@ -3947,31 +4036,25 @@ mod tests {
             Some("2xx")
         );
 
-        host.on_fetch(|_| {
-            Ok(openidea_plugin::HttpResponse {
-                status: 500,
-                headers: vec![],
-                body: b"err".to_vec(),
-            })
-        });
+        host.on_fetch(|_| Err(Error::Failed("connection reset".into())));
         plugin
             .handle(VIEW_WEB_TAB, ViewEvent::from_tab_message("tool:http-client", &rpc_req), &inv)
             .unwrap();
-        assert_eq!(
-            host.web_tab_badge_texts()
-                .get(&(VIEW_WEB_TAB.to_owned(), "tool:http-client".to_owned()))
-                .map(String::as_str),
-            Some("5xx")
-        );
+        sync_web_tab_badges(&plugin);
+        let http_tab = host
+            .web_tabs()
+            .get(&(VIEW_WEB_TAB.to_owned(), "tool:http-client".to_owned()))
+            .cloned()
+            .unwrap();
+        assert_eq!(http_tab.badge, Some(TabBadge::Danger));
 
-        // 3. open-diff with line & side uses host::open_file_diff_at.
+        // 3. open-diff accepts nested `at: { line, side }` matching OpenIDEA v0.1.61 frontend contract.
         let diff_msg = json!({
             "op": "open-diff",
             "left": "a=1\nb=2\n",
             "right": "a=1\nb=3\n",
             "fileName": "config-diff.properties",
-            "line": 1,
-            "side": "right"
+            "at": { "line": 1, "side": "right" }
         })
         .to_string();
         plugin

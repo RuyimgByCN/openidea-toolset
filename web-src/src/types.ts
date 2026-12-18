@@ -9,6 +9,7 @@ export interface SettingsSnapshot {
   pomodoroFocusMinutes: number;
   pomodoroBreakMinutes: number;
   pomodoroLongBreakMinutes: number;
+  pomodoroRevealDialogOnFinish?: boolean;
   restoreLastTabs: boolean;
   enableEditorHighlights?: boolean;
 }
@@ -148,6 +149,7 @@ export const DEFAULT_SETTINGS: SettingsSnapshot = {
   pomodoroFocusMinutes: 25,
   pomodoroBreakMinutes: 5,
   pomodoroLongBreakMinutes: 15,
+  pomodoroRevealDialogOnFinish: false,
   restoreLastTabs: true,
   enableEditorHighlights: true,
 };
