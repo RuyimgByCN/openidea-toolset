@@ -1,3 +1,9 @@
+## 0.7.3 (OpenIDEA v0.1.61 / API 1.24)
+- Built against OpenIDEA `v0.1.61` (`engines.openidea = "^1.24"`).
+- Made `toolset-modal` non-blocking (`modeless = true`) with optional `pomodoroRevealDialogOnFinish` background reveal and race-free cold-open handling.
+- Added live `set_web_tab_badge` status pills/dots for `tool:pomodoro`, `tool:websocket`, and `tool:http-client` (with restored WebTab sync and persistent HTTP error state).
+- Added line-level native diff opening from TextDiff and SpringConfig tools via `open-diff` `at: { line, side }` / `host::open_file_diff_at`.
+
 ## 0.7.2 (OpenIDEA v0.1.60 / API 1.23)
 - Build against OpenIDEA `v0.1.60` (`engines.openidea = "^1.23"`).
 - Add `toolset-tab` Editor WebTab (`open-in-tab`) with isolated pending-open state so opening tools in a tab does not clobber sidebar navigation.

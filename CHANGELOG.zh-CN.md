@@ -1,3 +1,9 @@
+## 0.7.3（适配 OpenIDEA v0.1.61 / API 1.24）
+- 基于 OpenIDEA `v0.1.61`（`engines.openidea = "^1.24"`）构建。
+- 将独立工具箱弹窗 `toolset-modal` 改为非模态（`modeless = true`），新增番茄钟结束后台弹出设置项 `pomodoroRevealDialogOnFinish` 并消除冷启动状态覆盖竞态。
+- 为 `tool:pomodoro`、`tool:websocket` 与 `tool:http-client` WebTab 接入实时状态徽章/圆点（支持窗口恢复同步与 HTTP 错误态持久化）。
+- 支持从文本对比与 Spring 配置对比直接按行打开原生 Diff（`open-diff` `at: { line, side }` / `host::open_file_diff_at`）。
+
 ## 0.7.2（适配 OpenIDEA v0.1.60 / API 1.23）
 - 基于 OpenIDEA `v0.1.60`（`engines.openidea = "^1.23"`）构建。
 - 新增编辑器标签页 `toolset-tab`（`open-in-tab`），并隔离侧边栏与 WebTab 待打开状态。

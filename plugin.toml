@@ -1,13 +1,13 @@
 id = "ruyimg.toolset"
 name = "Toolset"
-version = "0.7.2"
+version = "0.7.3"
 description = "All-in-one developer toolset aligned with IntelliJ Toolset (55 tools): 27-category searchable command cheatsheets (270+ commands), Blockchain HD wallet + EVM ABI & live JSON-RPC API Explorer (net:ask), Stack Trace & NDJSON Log Analyzer, Glob & .gitignore Tester, .env/Properties/YAML Config Diff, Protobuf/gRPC Wire Decoder, SVG Optimizer & JSX Studio, Drag & Drop Image/QR converter, Regex Regulex railroad diagram, XPath & CSS Selector tester, JSON Repair/Flatten/Diff/Tree, Batch Template Expander, Symbol/Emoji & Unicode Inspector, CSS & Unit Converter, Hex Viewer, UA & HTTP Security Headers, SemVer, WebSocket, TOTP, X.509, Barcodes, Mock Data, CSV/Table, SQL, Markdown, crypto, IDs, Cron, FIGlet, HTTP/cURL, Hosts, notes, and Pomodoro."
 authors = ["ruyimg"]
 homepage = "https://github.com/RuyimgByCN/openidea-toolset"
 license = "Apache-2.0"
 description-file = "DESCRIPTION.md"
 change-notes-file = "CHANGELOG.md"
-change-notes = "0.7.2 — OpenIDEA v0.1.60 (API 1.23): adds `toolset-tab` WebTab (`open-in-tab`) with isolated sidebar/tab state, native `onFileDrop` / `onFileDragState` across file tools (with binary/size/SVG guards), `pick_at` with `host::pick` fallback, `hidden = true` on contextual command, and `#9865` control theme tokens."
+change-notes = "0.7.3 — OpenIDEA v0.1.61 (API 1.24): makes the standalone workbench dialog modeless with optional Pomodoro finish reveal, adds live WebTab status pills for Pomodoro, WebSocket, and HTTP Client, and supports line-level native diff navigation via open-diff at: { line, side } / open_file_diff_at."
 categories = ["tools"]
 icon = "icons/toolset.svg"
 icon-dark = "icons/toolset_dark.svg"

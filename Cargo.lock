@@ -1010,7 +1010,7 @@ dependencies = [
 
 [[package]]
 name = "openidea-toolset"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "aes",
  "aes-gcm",
