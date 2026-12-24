@@ -47,6 +47,7 @@ export default function WebSocketClientTool({
       subprotocol: "",
       message: '{\n  "type": "ping",\n  "ts": 1\n}',
       sendMode: "json" as "text" | "json" | "hex",
+      frameType: "text" as "text" | "binary",
       heartbeatEnabled: false,
       heartbeatSec: 30,
       heartbeatMsg: "ping",
@@ -164,7 +165,7 @@ export default function WebSocketClientTool({
     const id = setInterval(() => {
       const msg = saved.heartbeatMsg || "ping";
       bridge
-        .rpc("ws.send", { tabId, message: msg, isHex: false })
+        .rpc("ws.send", { tabId, message: msg, isHex: false, frameType: "text" })
         .then(() => {
           appendLog({
             dir: "out",
@@ -238,16 +239,18 @@ export default function WebSocketClientTool({
       return;
     }
     try {
-      const res = await bridge.rpc<{ bytes: number }>("ws.send", {
+      const frameType: "text" | "binary" = saved.sendMode === "hex" ? "binary" : saved.frameType || "text";
+      const res = await bridge.rpc<{ bytes: number; frameType?: string }>("ws.send", {
         tabId,
         message: saved.message,
         isHex: saved.sendMode === "hex",
+        frameType,
       });
       appendLog({
         dir: "out",
         text: saved.message,
         bytes: res.bytes,
-        isBinary: saved.sendMode === "hex",
+        isBinary: frameType === "binary",
       });
     } catch (e) {
       setErr((e as Error).message);
@@ -396,11 +399,39 @@ export default function WebSocketClientTool({
                 key={m}
                 type="button"
                 className={`ts-pill ${saved.sendMode === m ? "active" : ""}`}
-                onClick={() => setSaved((p) => ({ ...p, sendMode: m }))}
+                onClick={() =>
+                  setSaved((p) => ({
+                    ...p,
+                    sendMode: m,
+                    frameType: m === "hex" ? "binary" : "text",
+                  }))
+                }
               >
                 {m === "text" ? tx(locale, "Text", "文本") : m === "json" ? "JSON" : "Hex"}
               </button>
             ))}
+            <span className="ts-label" style={{ marginLeft: 6 }}>
+              {tx(locale, "Frame", "帧类型")}
+            </span>
+            {(["text", "binary"] as const).map((ft) => {
+              const effectiveFrame = saved.sendMode === "hex" ? "binary" : saved.frameType || "text";
+              return (
+                <button
+                  key={ft}
+                  type="button"
+                  className={`ts-pill ${effectiveFrame === ft ? "active" : ""}`}
+                  onClick={() =>
+                    setSaved((p) => ({
+                      ...p,
+                      frameType: ft,
+                      sendMode: ft === "text" && p.sendMode === "hex" ? "text" : p.sendMode,
+                    }))
+                  }
+                >
+                  {ft === "text" ? tx(locale, "Text", "文本帧") : tx(locale, "Binary", "二进制帧")}
+                </button>
+              );
+            })}
           </div>
           <div className="ts-row">
             {saved.sendMode === "json" && (

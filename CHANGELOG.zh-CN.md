@@ -1,3 +1,10 @@
+## 0.9.0（适配 OpenIDEA API 1.26）
+- 升级至 OpenIDEA Plugin API `^1.26`。
+- **WebSocket 客户端**：新增 Text/Binary 帧发送支持（`send_text`）。
+- **主题自适应编辑器高亮**：基于 `appearance` 动态适配正则与颜色工具的编辑器高亮配色。
+- **番茄钟独立后台任务**：接入 `begin_detached_task` 与 `task-cancelled`，支持后台独立运行与取消任务。
+- **加解密预算保护**：为加解密工具增加 `call_budget` 防护，避免耗时计算阻塞宿主。
+
 ## 0.8.0（EveryTools 功能补齐 & JSON 折叠视图）
 - 工具集由 **55 → 58 款**，全面补齐 **EveryTools** 功能（全本地离线计算，零新增高风险权限）：
   - **Java Setter/Builder 与 DTO↔VO (`java-bean-gen`)**：生成 `setXxx()` 链、Lombok `.builder().x(..).build()`（可选 `!= null` 判空）、`BeanUtils.copyProperties` 及支持 `旧字段:新字段` 映射的 DTO ↔ VO 骨架。

@@ -1,17 +1,17 @@
 id = "ruyimg.toolset"
 name = "Toolset"
-version = "0.8.0"
+version = "0.9.0"
 description = "All-in-one developer toolset aligned with IntelliJ Toolset & EveryTools (58 tools): 27-category searchable command cheatsheets (270+ commands), Java POJO↔JSON, Setter/Builder & DTO↔VO codegen, SQL → MyBatis Mapper XML, Chinese Mojibake Repair & Pinyin Initials, CN ID/USCC/Bank Card Validator & Masker, Blockchain HD wallet + EVM ABI & live JSON-RPC Explorer, Stack Trace & NDJSON Log Analyzer, Glob/.gitignore Tester, Config Diff, Protobuf Wire Decoder, SVG Studio, Image/QR, Regex Diagram, XPath/CSS, JSON/CSV/SQL, Crypto, HTTP/WebSocket, Hosts, Notes, and Pomodoro."
 authors = ["ruyimg"]
 homepage = "https://github.com/RuyimgByCN/openidea-toolset"
 license = "Apache-2.0"
 description-file = "DESCRIPTION.md"
 change-notes-file = "CHANGELOG.md"
-change-notes = "0.8.0 — EveryTools Parity (58 tools) & Foldable JSON Viewer: adds Java Setter/Builder & DTO↔VO codegen, Chinese Mojibake Repair & GB2312 Pinyin Initials, memory-only CN ID/USCC/Bank Card/Mobile Validator & Masker, bidirectional POJO↔JSON, SQL → MyBatis Mapper XML, bidirectional RMB capitals, batch Timestamp, enhanced Color/Base64/JWT/CJK stats, and an interactive foldable/syntax-highlighted formatted JSON output viewer."
+change-notes = "0.9.0 — OpenIDEA API 1.26 upgrade: adds WebSocket Text/Binary frame support (send_text), theme-aware editor highlight colors (appearance), Pomodoro detached task with cancellation (begin_detached_task / task-cancelled), and crypto call_budget guards."
 categories = ["tools"]
 icon = "icons/toolset.svg"
 icon-dark = "icons/toolset_dark.svg"
-engines.openidea = "^1.24"
+engines.openidea = "^1.26"
 wasm = "dist/plugin.wasm"
 activation = [
   "on-view:toolset",

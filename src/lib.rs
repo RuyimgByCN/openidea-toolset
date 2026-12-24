@@ -21,7 +21,7 @@ use openidea_plugin::search::{SearchItem, SearchPage, SearchProvider, SearchTarg
 use openidea_plugin::text::{offset, position};
 use openidea_plugin::views::{Body, TabBadge, TabPlacement, View, ViewEvent, Viewport, Views, WebTab};
 use openidea_plugin::{
-    ContentAction, ContentTab, Context, DatabaseTableRef, DecorationColors, Error, Event,
+    Appearance, ContentAction, ContentTab, Context, DatabaseTableRef, DecorationColors, Error, Event,
     EventKind, FileDialog, FileDiff, FileFilter, Invocation, NotificationLevel, PickItem, Plugin,
     Range, ReviewSide, RunAnything, RunAnythingItem, StatusItem, StatusMenuEntry, StyledDecoration,
     TextEdit, TextEditor, host, register_plugin,
@@ -69,6 +69,7 @@ pub struct Toolset {
     pub open_web_tabs: BTreeSet<String>,
     pub http_badge_state: HttpTabBadgeState,
     pub pomodoro_needs_window_rebind: bool,
+    pub pomodoro_task: Option<host::Task>,
 }
 
 #[derive(Serialize)]
@@ -245,6 +246,61 @@ fn refresh_status_menu() {
 }
 
 const POMODORO_TIMER_ID: &str = "pomodoro-tick";
+const POMODORO_TASK_ID: &str = "pomodoro-timer";
+
+fn pomodoro_phase_total_secs(phase: &str) -> u32 {
+    let cfg = read_settings();
+    let mins = match phase {
+        "focus" => cfg.pomodoro_focus_minutes,
+        "longBreak" => cfg.pomodoro_long_break_minutes,
+        _ => cfg.pomodoro_break_minutes,
+    };
+    mins.saturating_mul(60).max(1)
+}
+
+fn sync_pomodoro_task(plugin: &mut Toolset, pomo: &storage::PomodoroState) {
+    if !pomo.running {
+        plugin.pomodoro_task = None;
+        return;
+    }
+    let zh = catalog::is_zh(&effective_locale());
+    let title = if zh { "Toolset 番茄钟" } else { "Toolset Pomodoro" };
+    if plugin.pomodoro_task.is_none() {
+        if let Ok(task) = host::begin_detached_task(POMODORO_TASK_ID, title) {
+            plugin.pomodoro_task = Some(task);
+        }
+    }
+    if let Some(task) = plugin.pomodoro_task.as_ref() {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let rem = pomo
+            .end_epoch_ms
+            .map_or(pomo.remaining_seconds, |end| ((end - now_ms).max(0) / 1000) as u32);
+        let total = pomodoro_phase_total_secs(&pomo.phase).max(rem);
+        let done = total.saturating_sub(rem);
+        let mm = rem / 60;
+        let ss = rem % 60;
+        let phase_label = match pomo.phase.as_str() {
+            "focus" => if zh { "专注" } else { "Focus" },
+            "longBreak" => if zh { "长休息" } else { "Long Break" },
+            _ => if zh { "短休息" } else { "Break" },
+        };
+        let msg = format!("{phase_label} · {mm:02}:{ss:02}");
+        task.report(done, Some(total), Some(&msg));
+    }
+}
+
+pub(crate) fn regex_highlight_colors(appearance: Appearance) -> DecorationColors {
+    match appearance {
+        Appearance::Dark => DecorationColors {
+            background: Some("#548af744".into()),
+            foreground: Some("#8ab4ff".into()),
+        },
+        Appearance::Light => DecorationColors {
+            background: Some("#3574f02e".into()),
+            foreground: Some("#1d55c4".into()),
+        },
+    }
+}
 
 fn sync_pomodoro_schedule(pomo: &storage::PomodoroState) {
     if pomo.running {
@@ -499,7 +555,7 @@ fn set_pomodoro_overlay_visible(plugin: &mut Toolset, visible: bool) {
     }
 }
 
-fn toggle_or_reset_pomodoro(plugin: &Toolset, reset: bool) -> Result<storage::PomodoroState, Error> {
+fn toggle_or_reset_pomodoro(plugin: &mut Toolset, reset: bool) -> Result<storage::PomodoroState, Error> {
     let pomo = if reset {
         storage::PomodoroState {
             phase: "focus".into(),
@@ -528,6 +584,7 @@ fn toggle_or_reset_pomodoro(plugin: &Toolset, reset: bool) -> Result<storage::Po
     };
     storage::save_json(storage::KEY_POMODORO, &pomo)?;
     sync_pomodoro_schedule(&pomo);
+    sync_pomodoro_task(plugin, &pomo);
     refresh_status_menu();
     sync_web_tab_badges(plugin);
     broadcast_all_views(plugin, &json!({ "op": "pomodoro-sync", "locale": effective_locale(), "pomodoro": pomo }).to_string());
@@ -542,6 +599,7 @@ fn maybe_rebind_pomodoro_to_window(plugin: &mut Toolset) {
     let pomo = storage::load_pomodoro();
     if pomo.running {
         sync_pomodoro_schedule(&pomo);
+        sync_pomodoro_task(plugin, &pomo);
     }
 }
 
@@ -549,6 +607,7 @@ fn handle_pomodoro_timer_tick(plugin: &mut Toolset) {
     let mut pomo = storage::load_pomodoro();
     if !pomo.running {
         host::cancel_schedule(POMODORO_TIMER_ID);
+        plugin.pomodoro_task = None;
         return;
     }
     let now_ms = chrono::Utc::now().timestamp_millis();
@@ -616,6 +675,7 @@ fn handle_pomodoro_timer_tick(plugin: &mut Toolset) {
         let _ = storage::save_json(storage::KEY_POMODORO, &pomo);
         sync_pomodoro_schedule(&pomo);
     }
+    sync_pomodoro_task(plugin, &pomo);
     refresh_status_menu();
     sync_web_tab_badges(plugin);
     broadcast_all_views(plugin, &json!({ "op": "pomodoro-sync", "locale": effective_locale(), "pomodoro": pomo }).to_string());
@@ -640,6 +700,7 @@ impl Plugin for Toolset {
         if pomo.running {
             self.pomodoro_needs_window_rebind = true;
             sync_pomodoro_schedule(&pomo);
+            sync_pomodoro_task(self, &pomo);
         }
         Ok(())
     }
@@ -718,8 +779,32 @@ impl Plugin for Toolset {
                     self.active_http = None;
                     self.active_ws = None;
                     host::cancel_schedule(POMODORO_TIMER_ID);
+                    self.pomodoro_task = None;
                     set_pomodoro_overlay_visible(self, false);
                     clear_all_highlights(self);
+                }
+                Event::Other { kind, data } if kind == "task-cancelled" => {
+                    let cancelled_id = serde_json::from_str::<String>(data).unwrap_or_else(|_| data.clone());
+                    if cancelled_id == POMODORO_TASK_ID {
+                        self.pomodoro_task = None;
+                        host::cancel_schedule(POMODORO_TIMER_ID);
+                        let mut pomo = storage::load_pomodoro();
+                        if pomo.running {
+                            let now_ms = chrono::Utc::now().timestamp_millis();
+                            if let Some(end) = pomo.end_epoch_ms {
+                                pomo.remaining_seconds = ((end - now_ms).max(0) / 1000) as u32;
+                            }
+                            pomo.running = false;
+                            pomo.end_epoch_ms = None;
+                            let _ = storage::save_json(storage::KEY_POMODORO, &pomo);
+                            refresh_status_menu();
+                            sync_web_tab_badges(self);
+                            broadcast_all_views(
+                                self,
+                                &json!({ "op": "pomodoro-sync", "locale": effective_locale(), "pomodoro": pomo }).to_string(),
+                            );
+                        }
+                    }
                 }
                 Event::Other { kind, .. } if kind == "settings-changed" => {
                     maybe_rebind_pomodoro_to_window(self);
@@ -1799,6 +1884,7 @@ pub fn handle_rpc(plugin: &mut Toolset, method: &str, params: &Value, ctx: &Invo
                 return Err(Error::Invalid(err.to_owned()));
             }
             let matches = eval.get("matches").and_then(Value::as_array).cloned().unwrap_or_default();
+            let highlight_colors = regex_highlight_colors(host::appearance());
             let decorations: Vec<StyledDecoration> = matches
                 .iter()
                 .take(200)
@@ -1818,10 +1904,7 @@ pub fn handle_rpc(plugin: &mut Toolset, method: &str, params: &Value, ctx: &Invo
                         hover: Some(format!("Regex match: {matched_text}")),
                         after: None,
                         markdown_hover: None,
-                        colors: Some(DecorationColors {
-                            background: Some("#3574f033".into()),
-                            foreground: Some("#3574f0".into()),
-                        }),
+                        colors: Some(highlight_colors.clone()),
                     })
                 })
                 .collect();
@@ -2402,14 +2485,26 @@ pub fn handle_rpc(plugin: &mut Toolset, method: &str, params: &Value, ctx: &Invo
                 .ws_conns
                 .get(tab_id)
                 .ok_or_else(|| Error::Invalid("WebSocket is not connected".into()))?;
-            let data = if p_bool(params, "isHex", false) {
-                let clean: String = p_str(params, "message").chars().filter(|c| !c.is_whitespace()).collect();
-                hex::decode(clean).map_err(|e| Error::Invalid(format!("Invalid hex frame: {e}")))?
-            } else {
-                p_str(params, "message").as_bytes().to_vec()
+            let message = p_str(params, "message");
+            let is_hex = p_bool(params, "isHex", false);
+            let is_binary = match params.get("frameType").and_then(Value::as_str) {
+                Some("binary") => true,
+                Some("text") => false,
+                _ => p_bool(params, "binary", false) || is_hex,
             };
-            ws.send(&data)?;
-            Ok(json!({ "sent": true, "bytes": data.len() }))
+            if is_binary {
+                let data = if is_hex {
+                    let clean: String = message.chars().filter(|c| !c.is_whitespace()).collect();
+                    hex::decode(clean).map_err(|e| Error::Invalid(format!("Invalid hex frame: {e}")))?
+                } else {
+                    message.as_bytes().to_vec()
+                };
+                ws.send(&data)?;
+                Ok(json!({ "sent": true, "bytes": data.len(), "frameType": "binary" }))
+            } else {
+                ws.send_text(message)?;
+                Ok(json!({ "sent": true, "bytes": message.len(), "frameType": "text" }))
+            }
         }
         "ws.disconnect" => {
             let tab_id = p_str(params, "tabId");
@@ -2519,6 +2614,7 @@ pub fn handle_rpc(plugin: &mut Toolset, method: &str, params: &Value, ctx: &Invo
                 .map_err(|e| Error::Invalid(format!("Invalid pomodoro state: {e}")))?;
             storage::save_json(storage::KEY_POMODORO, &pomo)?;
             sync_pomodoro_schedule(&pomo);
+            sync_pomodoro_task(plugin, &pomo);
             refresh_status_menu();
             sync_web_tab_badges(plugin);
             let _ = host::post_view_message(
@@ -2665,6 +2761,7 @@ mod tests {
 
     #[test]
     fn crypto_hashes_symmetric_sm2_rsa_and_jwt() {
+        let _host = MockHost::install();
         // SM3 official standard vector for "abc"
         let sm3_abc = crypto::hash_digest("abc", "utf8", "sm3", None, "utf8", "hex").unwrap();
         assert_eq!(sm3_abc, "66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0");
@@ -2774,6 +2871,7 @@ mod tests {
 
     #[test]
     fn sql_markup_path_calc_hosts_and_curl() {
+        let _host = MockHost::install();
         // String new ops
         assert_eq!(string_tools::convert_case("foo_bar", string_tools::CaseStyle::Space), "Foo Bar");
         assert_eq!(string_tools::convert_case("Hello World!", string_tools::CaseStyle::Slug), "hello-world");
@@ -3129,7 +3227,8 @@ mod tests {
         .unwrap();
         let socks = host.websockets();
         assert_eq!(socks.len(), 1);
-        assert_eq!(socks[0].sent, vec![b"ping".to_vec()]);
+        assert_eq!(socks[0].sent_text, vec!["ping".to_string()]);
+        assert!(socks[0].sent.is_empty());
         host.push_websocket_message(socks[0].id, b"pong").unwrap();
         plugin.handle_events(
             &[Event::WebSocketReady(openidea_plugin::WebSocketReady {
@@ -4165,5 +4264,207 @@ mod tests {
         assert!(text_convert::rmb_to_number(&"玖兆".repeat(30)).is_ok());
         let escaped_pojo = formats::json_to_code(r#"{"a\"b": 1}"#, "java", "QuoteDto", true).unwrap();
         assert!(escaped_pojo.contains("@JsonProperty(\"a\\\"b\")"));
+    }
+
+    #[test]
+    fn api_1_26_websocket_text_vs_binary_frames() {
+        let host = MockHost::install().with_capabilities(&[
+            "project.read",
+            "events",
+            "storage",
+            "net:ws.example.com",
+        ]);
+        let mut plugin = Toolset::default();
+        plugin.activate(&host.context("ruyimg.toolset")).unwrap();
+        handle_rpc(
+            &mut plugin,
+            "ws.connect",
+            &json!({ "tabId": "ws-frames", "url": "wss://ws.example.com/frames", "headers": [], "subprotocol": "" }),
+            &host.invocation(),
+        )
+        .unwrap();
+
+        // Default mode -> text frame via send_text
+        let r1 = handle_rpc(
+            &mut plugin,
+            "ws.send",
+            &json!({ "tabId": "ws-frames", "message": "hello-default" }),
+            &host.invocation(),
+        )
+        .unwrap();
+        assert_eq!(r1["frameType"], "text");
+
+        // Explicit frameType: "text" -> send_text
+        let r2 = handle_rpc(
+            &mut plugin,
+            "ws.send",
+            &json!({ "tabId": "ws-frames", "message": "{\"ok\":true}", "frameType": "text" }),
+            &host.invocation(),
+        )
+        .unwrap();
+        assert_eq!(r2["frameType"], "text");
+
+        // Explicit frameType: "binary" -> binary frame via send
+        let r3 = handle_rpc(
+            &mut plugin,
+            "ws.send",
+            &json!({ "tabId": "ws-frames", "message": "bin-utf8", "frameType": "binary" }),
+            &host.invocation(),
+        )
+        .unwrap();
+        assert_eq!(r3["frameType"], "binary");
+
+        // binary: true -> binary frame via send
+        let r4 = handle_rpc(
+            &mut plugin,
+            "ws.send",
+            &json!({ "tabId": "ws-frames", "message": "bin-flag", "binary": true }),
+            &host.invocation(),
+        )
+        .unwrap();
+        assert_eq!(r4["frameType"], "binary");
+
+        // isHex: true -> binary hex-decoded frame via send
+        let r5 = handle_rpc(
+            &mut plugin,
+            "ws.send",
+            &json!({ "tabId": "ws-frames", "message": "de ad be ef", "isHex": true }),
+            &host.invocation(),
+        )
+        .unwrap();
+        assert_eq!(r5["frameType"], "binary");
+        assert_eq!(r5["bytes"], 4);
+
+        let socks = host.websockets();
+        assert_eq!(socks.len(), 1);
+        assert_eq!(socks[0].sent_text, vec!["hello-default".to_string(), "{\"ok\":true}".to_string()]);
+        assert_eq!(
+            socks[0].sent,
+            vec![
+                b"bin-utf8".to_vec(),
+                b"bin-flag".to_vec(),
+                vec![0xde, 0xad, 0xbe, 0xef],
+            ]
+        );
+
+        handle_rpc(&mut plugin, "ws.disconnect", &json!({ "tabId": "ws-frames" }), &host.invocation()).unwrap();
+    }
+
+    #[test]
+    fn api_1_26_appearance_aware_regex_highlight_colors() {
+        let host = MockHost::install().with_capabilities(&[
+            "editor.read",
+            "project.read",
+            "storage",
+        ]);
+        host.set_project_root(Some("/proj"));
+        host.open_editor("/proj/src/app.rs", "rust", "let alpha = 1; let beta = 2;", &[]);
+        let mut plugin = Toolset::default();
+        plugin.activate(&host.context("ruyimg.toolset")).unwrap();
+
+        // Light theme colors
+        host.set_appearance(Appearance::Light);
+        let light_res = handle_rpc(
+            &mut plugin,
+            "regex.highlightEditor",
+            &json!({ "pattern": "alpha|beta", "flags": "g" }),
+            &host.invocation(),
+        )
+        .unwrap();
+        assert_eq!(light_res["count"], 2);
+        let light_decs = host.styled_decorations();
+        let light_colors = light_decs[&(DEC_SET_REGEX.into(), "/proj/src/app.rs".into())][0]
+            .colors
+            .as_ref()
+            .unwrap()
+            .clone();
+        assert_eq!(light_colors, regex_highlight_colors(Appearance::Light));
+
+        // Dark theme colors
+        host.set_appearance(Appearance::Dark);
+        let dark_res = handle_rpc(
+            &mut plugin,
+            "regex.highlightEditor",
+            &json!({ "pattern": "alpha|beta", "flags": "g" }),
+            &host.invocation(),
+        )
+        .unwrap();
+        assert_eq!(dark_res["count"], 2);
+        let dark_decs = host.styled_decorations();
+        let dark_colors = dark_decs[&(DEC_SET_REGEX.into(), "/proj/src/app.rs".into())][0]
+            .colors
+            .as_ref()
+            .unwrap()
+            .clone();
+        assert_eq!(dark_colors, regex_highlight_colors(Appearance::Dark));
+        assert_ne!(light_colors, dark_colors);
+    }
+
+    #[test]
+    fn api_1_26_pomodoro_detached_task_lifecycle_and_cancellation() {
+        let host = MockHost::install().with_capabilities(&["storage", "events"]);
+        let mut plugin = Toolset::default();
+        plugin.activate(&host.context("ruyimg.toolset")).unwrap();
+
+        // 1. Start Pomodoro -> begins detached task and reports progress
+        plugin.run_command("pomodoro-toggle", &host.invocation(), None).unwrap();
+        assert!(storage::load_pomodoro().running);
+        assert!(plugin.pomodoro_task.is_some());
+        let tasks = host.tasks();
+        assert_eq!(tasks.len(), 1);
+        assert!(!tasks[0].ended);
+        assert!(!tasks[0].reports.is_empty());
+
+        // 2. Pause Pomodoro -> drops detached task handle (ended == true)
+        plugin.run_command("pomodoro-toggle", &host.invocation(), None).unwrap();
+        assert!(!storage::load_pomodoro().running);
+        assert!(plugin.pomodoro_task.is_none());
+        assert!(host.tasks()[0].ended);
+
+        // 3. Restart Pomodoro -> opens a fresh detached task
+        plugin.run_command("pomodoro-toggle", &host.invocation(), None).unwrap();
+        assert!(storage::load_pomodoro().running);
+        assert!(plugin.pomodoro_task.is_some());
+        assert_eq!(host.tasks().len(), 2);
+        assert!(!host.tasks()[1].ended);
+
+        // 4. Cancel via task-cancelled event -> stops Pomodoro cleanly and drops task
+        plugin.handle_events(
+            &[Event::Other {
+                kind: "task-cancelled".into(),
+                data: serde_json::to_string(POMODORO_TASK_ID).unwrap(),
+            }],
+            &host.invocation(),
+        );
+        assert!(!storage::load_pomodoro().running);
+        assert!(plugin.pomodoro_task.is_none());
+        assert!(host.tasks()[1].ended);
+
+        // 5. Start again and finish via timer tick -> drops task on completion
+        plugin.run_command("pomodoro-toggle", &host.invocation(), None).unwrap();
+        assert_eq!(host.tasks().len(), 3);
+        assert!(!host.tasks()[2].ended);
+        let mut expired = storage::load_pomodoro();
+        expired.end_epoch_ms = Some(chrono::Utc::now().timestamp_millis() - 1000);
+        storage::save_json(storage::KEY_POMODORO, &expired).unwrap();
+        plugin.handle_events(&[Event::Timer(POMODORO_TIMER_ID.into())], &host.invocation());
+        assert!(!storage::load_pomodoro().running);
+        assert!(plugin.pomodoro_task.is_none());
+        assert!(host.tasks()[2].ended);
+    }
+
+    #[test]
+    fn api_1_26_call_budget_guard_in_crypto() {
+        let host = MockHost::install().with_capabilities(&[]);
+        // Default budget (5000 ms) permits multi-hash
+        assert!(crypto::hash_bytes_all(b"hello").is_ok());
+
+        // Low budget aborts RSA keygen and multi-hash cleanly before blocking
+        host.set_call_budget(Some(50), 50);
+        let rsa_err = crypto::rsa_keygen(2048).err().expect("2048-bit RSA keygen should abort on low budget");
+        assert!(rsa_err.to_string().contains("call budget"));
+
+        let hash_err = crypto::hash_bytes_all(b"hello").err().expect("hash_bytes_all should abort on low budget");
+        assert!(hash_err.to_string().contains("call budget"));
     }
 }

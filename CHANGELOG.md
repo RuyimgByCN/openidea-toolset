@@ -1,3 +1,10 @@
+## 0.9.0 (OpenIDEA API 1.26)
+- Upgraded to OpenIDEA Plugin API `^1.26`.
+- **WebSocket Client**: Added Text and Binary frame sending support (`send_text` alongside binary frames).
+- **Theme-Aware Editor Highlights**: Adapted regex and color editor highlight colors dynamically using `appearance`.
+- **Pomodoro Detached Task**: Upgraded Pomodoro countdown to a detached background task with user cancellation support (`begin_detached_task` / `task-cancelled`).
+- **Crypto Safeguards**: Added `call_budget` guards around intensive cryptographic operations to keep the host responsive.
+
 ## 0.8.0 (EveryTools Parity & Foldable JSON Viewer)
 - Expanded the toolset from **55 → 58 tools** with full **EveryTools** feature parity (all offline, zero new permissions):
   - **Java Setter / Builder & DTO↔VO (`java-bean-gen`)**: Generate `setXxx()` chains, Lombok `.builder().x(..).build()` (with optional `!= null` checks), `BeanUtils.copyProperties`, and DTO ↔ VO skeletons with `old:new` field rename mapping.

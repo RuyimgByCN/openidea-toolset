@@ -104,11 +104,25 @@ pub fn hash_digest(
     encode_output(&bytes, output_encoding)
 }
 
+pub fn check_call_budget(min_ms: u32, operation: &str) -> Result<(), Error> {
+    let budget = host::call_budget();
+    let remaining = budget
+        .answer_ms
+        .map_or(budget.interrupt_ms, |ans| ans.min(budget.interrupt_ms));
+    if remaining < min_ms {
+        return Err(Error::Failed(format!(
+            "{operation} aborted: insufficient call budget ({remaining} ms remaining, need at least {min_ms} ms)"
+        )));
+    }
+    Ok(())
+}
+
 pub fn hash_bytes_all(data: &[u8]) -> Result<Value, Error> {
     const MAX_FILE_BYTES: usize = 12 * 1024 * 1024;
     if data.len() > MAX_FILE_BYTES {
         return Err(Error::Invalid("File exceeds 12 MiB verification limit".into()));
     }
+    check_call_budget(100, "Multi-hash verification")?;
     let crc = crc32fast::hash(data);
     let mut kec = Keccak::v256();
     let mut kec_out = [0u8; 32];
@@ -340,6 +354,8 @@ pub fn rsa_keygen(bits: usize) -> Result<KeyPairResult, Error> {
     if !matches!(bits, 1024 | 2048) {
         return Err(Error::Invalid("RSA keygen supports 1024 or 2048 bits".into()));
     }
+    let min_budget_ms = if bits >= 2048 { 1000 } else { 250 };
+    check_call_budget(min_budget_ms, "RSA key generation")?;
     let task = (bits >= 2048).then(|| host::begin_task("Generating RSA key pair", false));
     if let Some(t) = &task {
         t.report(0, None, Some("Generating primes..."));
